@@ -1,6 +1,6 @@
 import express from 'express'
 import { XMLParser } from 'fast-xml-parser'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,6 +9,7 @@ const app = express()
 app.use(express.json({ limit: '100mb' }))
 app.use(express.text({ limit: '100mb' }))
 const port = Number(process.env.API_PORT || 3002)
+const maxWorkspaceLogEntries = 7
 const databaseDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'DataBase')
 const distDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist')
 const parser = new XMLParser({
@@ -54,7 +55,8 @@ function normalizeGroups(shop, offerXmlById = new Map()) {
             id: String(offer['@_id']),
             xml: offerXmlById.get(String(offer['@_id'])) || '',
             name: offer.name || 'Без названия',
-            availabilityTag: available ? 'Є в наявності' : 'Нема в наявності',
+            name_ua: offer.name_ua || '',
+            availabilityTag: getAvailabilityTag(available),
             image: pictures[0] || '',
             images: pictures,
             price: Number(offer.price || 0),
@@ -63,6 +65,7 @@ function normalizeGroups(shop, offerXmlById = new Map()) {
             url: offer.url || '',
             available,
             vendor: offer.vendor || '',
+            isNew: true,
         })
         groups.set(categoryId, group)
     }
@@ -132,10 +135,11 @@ async function findWorkspaceFileByName(workspaceName) {
         const filePath = path.join(databaseDirectory, fileName)
         const workspace = JSON.parse(await readFile(filePath, 'utf8'))
 
-        if (workspace.name === workspaceName) {
+        if (workspace.name === workspaceName || workspace.id === workspaceName) {
             return {
                 filePath,
                 xmlFilePath: filePath.replace(/\.json$/i, '.xml'),
+                logFilePath: filePath.replace(/\.json$/i, '.txt'),
                 workspace,
             }
         }
@@ -144,7 +148,175 @@ async function findWorkspaceFileByName(workspaceName) {
     return null
 }
 
-async function updateWorkspaceGroups(workspaceName, incomingGroups) {
+async function deleteFileIfExists(filePath) {
+    try {
+        await unlink(filePath)
+        return true
+    } catch (error) {
+        if (error.code === 'ENOENT') return false
+        throw error
+    }
+}
+
+async function deleteWorkspaceFiles(workspaceId) {
+    const storedWorkspace = await findWorkspaceFileByName(workspaceId)
+
+    if (!storedWorkspace) {
+        throw new Error('Workspace not found')
+    }
+
+    const [jsonDeleted, xmlDeleted, logDeleted] = await Promise.all([
+        deleteFileIfExists(storedWorkspace.filePath),
+        deleteFileIfExists(storedWorkspace.xmlFilePath),
+        deleteFileIfExists(storedWorkspace.logFilePath),
+    ])
+
+    return { jsonDeleted, xmlDeleted, logDeleted }
+}
+
+function createLogItem(item, group) {
+    return {
+        id: String(item?.id || ''),
+        name: String(item?.name || ''),
+        name_ua: String(item?.name_ua || ''),
+        groupId: String(group?.id || ''),
+        groupName: String(group?.name || ''),
+        available: typeof item?.available === 'boolean' ? item.available : null,
+        availabilityTag: String(item?.availabilityTag || ''),
+        price: typeof item?.price === 'number' ? item.price : null,
+        currency: String(item?.currency || 'UAH'),
+    }
+}
+
+async function readWorkspaceLogEntries(logFilePath) {
+    try {
+        const content = await readFile(logFilePath, 'utf8')
+        return content
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .flatMap((line) => {
+                try {
+                    return [JSON.parse(line)]
+                } catch {
+                    return []
+                }
+            })
+    } catch (error) {
+        if (error.code === 'ENOENT') return []
+        throw error
+    }
+}
+
+async function getWorkspaceItemDetails(storedWorkspace) {
+    const itemDetails = new Map()
+
+    for (const group of asArray(storedWorkspace.workspace.groups)) {
+        for (const item of asArray(group.items)) {
+            itemDetails.set(String(item.id), item)
+        }
+    }
+
+    try {
+        const xml = await readFile(storedWorkspace.xmlFilePath, 'utf8')
+        const document = parser.parse(xml)
+        const shop = document.yml_catalog?.shop
+
+        if (shop) {
+            for (const group of normalizeGroups(shop, extractOfferXml(xml))) {
+                for (const item of group.items) {
+                    const itemId = String(item.id)
+                    if (!itemDetails.has(itemId)) itemDetails.set(itemId, item)
+                }
+            }
+        }
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+    }
+
+    const workspaceFiles = (await readdir(databaseDirectory)).filter((fileName) => fileName.endsWith('.json'))
+
+    for (const fileName of workspaceFiles) {
+        const filePath = path.join(databaseDirectory, fileName)
+        if (filePath === storedWorkspace.filePath) continue
+
+        try {
+            const workspace = JSON.parse(await readFile(filePath, 'utf8'))
+
+            for (const group of asArray(workspace.groups)) {
+                for (const item of asArray(group.items)) {
+                    const itemId = String(item.id)
+                    if (!itemDetails.has(itemId)) itemDetails.set(itemId, item)
+                }
+            }
+        } catch (error) {
+            console.error(`Unable to read workspace item details from ${fileName}`, error)
+        }
+    }
+
+    return itemDetails
+}
+
+function enrichLogItems(items, itemDetails) {
+    return asArray(items).map((item) => {
+        const details = itemDetails.get(String(item.id))
+
+        if (!details) return item
+
+        return {
+            ...item,
+            available: typeof item.available === 'boolean' ? item.available : details.available,
+            availabilityTag: item.availabilityTag || details.availabilityTag,
+            price: typeof item.price === 'number' ? item.price : details.price,
+            currency: item.currency || details.currency,
+        }
+    })
+}
+
+async function writeWorkspaceLog(storedWorkspace, timestamp, changes) {
+    if (changes.added.length === 0 && changes.removed.length === 0) return null
+
+    const existingEntries = await readWorkspaceLogEntries(storedWorkspace.logFilePath)
+
+    const logEntry = {
+        date: timestamp,
+        action: 'compare_applied',
+        workspaceId: storedWorkspace.workspace.id,
+        workspaceName: storedWorkspace.workspace.name,
+        addedCount: changes.added.length,
+        removedCount: changes.removed.length,
+        added: changes.added,
+        removed: changes.removed,
+    }
+    const rotatedEntries = [...existingEntries, logEntry].slice(-maxWorkspaceLogEntries)
+    const content = `${rotatedEntries.map((entry) => JSON.stringify(entry)).join('\n')}\n`
+
+    await writeFile(storedWorkspace.logFilePath, content, 'utf8')
+    return logEntry
+}
+
+function getAvailabilityTag(available) {
+    return available ? 'Є в наявності' : 'Нема в наявності'
+}
+
+function updateOfferAvailabilityXml(xml, itemId, isAvailable) {
+    const availableValue = isAvailable ? 'true' : 'false'
+    const offerPattern = new RegExp(`(<offer\\b[^>]*\\bid=["']${escapeRegExp(String(itemId))}["'][^>]*>)`, 'i')
+    // ??
+    return xml.replace(offerPattern, (openingTag) => {
+        if (/\savailable\s*=/.test(openingTag)) {
+            return openingTag.replace(/\savailable\s*=\s*(["'])[^"']*\1/i, ` available="${availableValue}"`)
+        }
+
+        return openingTag.replace(/>$/, ` available="${availableValue}">`)
+    })
+}
+
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+async function updateItemAvailability(workspaceName, itemId, isAvailable) {
     const storedWorkspace = await findWorkspaceFileByName(workspaceName)
 
     if (!storedWorkspace) {
@@ -155,11 +327,87 @@ async function updateWorkspaceGroups(workspaceName, incomingGroups) {
         ...group,
         items: asArray(group.items),
     }))
+    let updatedItem = null
 
-    for (const incomingGroup of incomingGroups) {
+    for (const group of groups) {
+        const item = group.items.find((groupItem) => String(groupItem.id) === itemId)
+
+        if (!item) continue
+
+        item.available = isAvailable
+        item.availabilityTag = getAvailabilityTag(isAvailable)
+
+        if (typeof item.xml === 'string' && item.xml.trim()) {
+            item.xml = updateOfferAvailabilityXml(item.xml, itemId, isAvailable)
+        }
+
+        updatedItem = item
+        break
+    }
+
+    if (!updatedItem) {
+        throw new Error('Item not found in workspace')
+    }
+
+    const updatedWorkspace = {
+        ...storedWorkspace.workspace,
+        groups,
+        updatedAt: new Date().toISOString(),
+    }
+
+    await writeFile(storedWorkspace.filePath, JSON.stringify(updatedWorkspace, null, 2), 'utf8')
+
+    return { workspace: updatedWorkspace, item: updatedItem }
+}
+
+async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
+    const storedWorkspace = await findWorkspaceFileByName(workspaceName)
+
+    if (!storedWorkspace) {
+        throw new Error('Workspace not found')
+    }
+
+    let groups = asArray(storedWorkspace.workspace.groups).map((group) => ({
+        ...group,
+        items: asArray(group.items).map((item) => ({
+            ...item,
+            isNew: false,
+        })),
+    }))
+    const changes = { added: [], removed: [] }
+
+    const itemIdsToRemove = new Set(
+        asArray(itemsToRemove).flatMap((group) => asArray(group?.items))
+            .map((item) => String(item?.id || ''))
+            .filter(Boolean),
+    )
+
+    if (itemIdsToRemove.size > 0) {
+        for (const group of groups) {
+            for (const item of group.items) {
+                if (itemIdsToRemove.has(String(item.id))) {
+                    changes.removed.push(createLogItem(item, group))
+                }
+            }
+        }
+
+        groups = groups
+            .map((group) => ({
+                ...group,
+                items: group.items.filter((item) => !itemIdsToRemove.has(String(item.id))),
+            }))
+            .filter((group) => group.items.length > 0)
+    }
+
+    for (const incomingGroup of asArray(itemsToAdd)) {
         const groupId = String(incomingGroup.id || '')
         if (!groupId) continue
-        const incomingItems = asArray(incomingGroup.items).filter((item) => item && item.id)
+        const incomingItems = asArray(incomingGroup.items)
+            .filter((item) => item && item.id)
+            .map((item) => ({
+                ...item,
+                isNew: true,
+            }))
         if (incomingItems.length === 0) continue
 
         const existingGroup = groups.find((group) => String(group.id) === groupId)
@@ -169,6 +417,7 @@ async function updateWorkspaceGroups(workspaceName, incomingGroups) {
                 id: groupId,
                 items: incomingItems,
             })
+            changes.added.push(...incomingItems.map((item) => createLogItem(item, incomingGroup)))
             continue
         }
 
@@ -179,16 +428,29 @@ async function updateWorkspaceGroups(workspaceName, incomingGroups) {
         })
 
         existingGroup.items.push(...newItems)
+        changes.added.push(...newItems.map((item) => createLogItem(item, existingGroup)))
     }
 
+    const timestamp = new Date().toISOString()
     const updatedWorkspace = {
         ...storedWorkspace.workspace,
         groups,
-        updatedAt: new Date().toISOString(),
+        updatedAt: timestamp,
     }
 
     await writeFile(storedWorkspace.filePath, JSON.stringify(updatedWorkspace, null, 2), 'utf8')
-    return updatedWorkspace
+
+    try {
+        const logEntry = await writeWorkspaceLog(storedWorkspace, timestamp, changes)
+        return { workspace: updatedWorkspace, changes, logEntry }
+    } catch (error) {
+        try {
+            await writeFile(storedWorkspace.filePath, JSON.stringify(storedWorkspace.workspace, null, 2), 'utf8')
+        } catch (rollbackError) {
+            console.error('Unable to roll back workspace after log write failure', rollbackError)
+        }
+        throw error
+    }
 }
 
 async function loadFeedGroups(link) {
@@ -220,13 +482,47 @@ async function loadFeedGroups(link) {
     return normalizeGroups(shop, extractOfferXml(xml))
 }
 
-function getWorkspaceItemIds(workspace) {
-    return new Set(
-        asArray(workspace.groups)
-            .flatMap((group) => asArray(group.items))
-            .map((item) => String(item.id))
-            .filter(Boolean)
-    )
+function normalizeItemName(name) {
+    return String(name || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+}
+
+function getItemNames(item) {
+    return [normalizeItemName(item?.name), normalizeItemName(item?.name_ua)].filter(Boolean)
+}
+
+function getWorkspaceItemIdentity(workspace) {
+    const items = asArray(workspace.groups).flatMap((group) => asArray(group.items))
+
+    return {
+        ids: new Set(items.map((item) => String(item?.id || '').trim()).filter(Boolean)),
+        names: new Set(items.flatMap(getItemNames)),
+    }
+}
+
+function filterGroupsByMissingItems(groups, identityToCompare) {
+    return asArray(groups)
+        .map((group) => ({
+            ...group,
+            items: asArray(group.items).filter((item) => {
+                const id = String(item?.id || '').trim()
+                const names = getItemNames(item)
+                const idMatches = Boolean(id) && identityToCompare.ids.has(id)
+                const nameMatches = names.some((name) => identityToCompare.names.has(name))
+
+                return !idMatches && !nameMatches
+            }),
+        }))
+        .filter((group) => group.items.length > 0)
+}
+
+function markGroupsAsNew(groups) {
+    return asArray(groups).map((group) => ({
+        ...group,
+        items: asArray(group.items).map((item) => ({
+            ...item,
+            isNew: true,
+        })),
+    }))
 }
 
 function getExportItemIds(body) {
@@ -292,14 +588,13 @@ async function compareWorkspaceItems(link, workspaceName) {
     }
 
     const feedGroups = await loadFeedGroups(link)
-    const existingItemIds = getWorkspaceItemIds(workspace)
+    const existingItemIdentity = getWorkspaceItemIdentity(workspace)
+    const feedItemIdentity = getWorkspaceItemIdentity({ groups: feedGroups })
 
-    return feedGroups
-        .map((group) => ({
-            ...group,
-            items: group.items.filter((item) => !existingItemIds.has(String(item.id))),
-        }))
-        .filter((group) => group.items.length > 0)
+    return {
+        added: markGroupsAsNew(filterGroupsByMissingItems(feedGroups, existingItemIdentity)),
+        removed: filterGroupsByMissingItems(workspace.groups, feedItemIdentity),
+    }
 }
 
 async function importGroups(name, link) {
@@ -378,6 +673,45 @@ app.get('/api/workspaces/:workspaceId', async (request, response) => {
     }
 })
 
+app.get('/api/workspaces/:workspaceId/logs', async (request, response) => {
+    try {
+        const storedWorkspace = await findWorkspaceFileByName(request.params.workspaceId)
+
+        if (!storedWorkspace) {
+            return response.status(404).json({ error: 'Workspace not found' })
+        }
+
+        const logs = await readWorkspaceLogEntries(storedWorkspace.logFilePath)
+        const itemDetails = await getWorkspaceItemDetails(storedWorkspace)
+        const enrichedLogs = logs.map((log) => ({
+            ...log,
+            added: enrichLogItems(log.added, itemDetails),
+            removed: enrichLogItems(log.removed, itemDetails),
+        }))
+        return response.status(200).json({ logs: enrichedLogs.reverse() })
+    } catch (error) {
+        console.error(error)
+        return response.status(500).json({ error: 'Unable to load workspace logs' })
+    }
+})
+
+app.delete('/api/workspaces/:workspaceId', async (request, response) => {
+    const workspaceId = String(request.params.workspaceId || '').trim()
+
+    if (!workspaceId) {
+        return response.status(400).json({ error: 'workspaceId is required' })
+    }
+
+    try {
+        const deletedFiles = await deleteWorkspaceFiles(workspaceId)
+        return response.status(200).json({ success: true, workspaceId, deletedFiles })
+    } catch (error) {
+        console.error(error)
+        const status = error.message === 'Workspace not found' ? 404 : 500
+        return response.status(status).json({ error: error.message || 'Unable to delete workspace' })
+    }
+})
+
 app.post('/api/groups/import', async (request, response) => {
     const name = typeof request.body?.name === 'string' ? request.body.name.trim() : ''
     const link = typeof request.body?.link === 'string' ? request.body.link.trim() : ''
@@ -430,18 +764,39 @@ app.post('/api/workspaces/compare', async (request, response) => {
 
 app.post('/api/workspaces/update', async (request, response) => {
     const workspaceName = typeof request.body?.workspaceName === 'string' ? request.body.workspaceName.trim() : ''
-    const groups = request.body?.groups
+    const itemsToAdd = request.body?.itemsToAdd ?? request.body?.groups ?? []
+    const itemsToRemove = request.body?.itemsToRemove ?? []
 
-    if (!workspaceName || !Array.isArray(groups)) {
-        return response.status(400).json({ error: 'workspaceName and groups array are required' })
+    if (!workspaceName || !Array.isArray(itemsToAdd) || !Array.isArray(itemsToRemove)) {
+        return response.status(400).json({ error: 'workspaceName, itemsToAdd and itemsToRemove arrays are required' })
     }
 
     try {
-        const workspace = await updateWorkspaceGroups(workspaceName, groups)
-        return response.status(200).json({ workspace })
+        const result = await updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove)
+        return response.status(200).json(result)
     } catch (error) {
         console.error(error)
         return response.status(400).json({ error: error.message || 'Unable to update workspace' })
+    }
+})
+
+app.post('/api/items/availability', async (request, response) => {
+    const itemId = typeof request.body?.id === 'string' || typeof request.body?.id === 'number'
+        ? String(request.body.id).trim()
+        : ''
+    const workspaceName = typeof request.body?.workspace === 'string' ? request.body.workspace.trim() : ''
+    const isAvailable = request.body?.isAvailable
+
+    if (!itemId || !workspaceName || typeof isAvailable !== 'boolean') {
+        return response.status(400).json({ error: 'id, workspace, and boolean isAvailable are required' })
+    }
+
+    try {
+        const result = await updateItemAvailability(workspaceName, itemId, isAvailable)
+        return response.status(200).json(result)
+    } catch (error) {
+        console.error(error)
+        return response.status(400).json({ error: error.message || 'Unable to update item availability' })
     }
 })
 
@@ -462,12 +817,12 @@ app.post('/api/workspaces/export', async (request, response) => {
         const initialXml = await readFile(storedWorkspace.xmlFilePath, 'utf8')
         const selectedItemIds = new Set(itemIds.map(String))
         const incomingItemXmlById = getExportItemXmlById(request.body)
-        
+
         // Будуємо мап товарів тільки для вибраних ID
         const selectedItems = []
         const offerPattern = /<offer\b[^>]*\bid=["']([^"']+)["'][^>]*>[\s\S]*?<\/offer>/gi
         let match
-        
+
         while ((match = offerPattern.exec(initialXml)) !== null) {
             const offerId = String(match[1])
             if (selectedItemIds.has(offerId)) {
