@@ -10,3 +10,7 @@ Set-Location $projectRoot
 
 "[$(Get-Date -Format s)] Starting CRM server" | Add-Content $logFile
 & $node 'server.js' *>> $logFile
+
+$serverExitCode = $LASTEXITCODE
+"[$(Get-Date -Format s)] CRM server stopped with exit code $serverExitCode" | Add-Content $logFile
+exit $serverExitCode

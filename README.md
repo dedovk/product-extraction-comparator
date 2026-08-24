@@ -1,27 +1,29 @@
 # React + Vite
 
-## Run the built application
+## Quick installation on Windows
 
-Do not open `dist/index.html` directly with `file://`. Serve it over HTTP so browser modules and API requests work.
+1. Install Node.js LTS.
+2. Copy the whole `crm_web` folder to the computer.
+3. Double-click `INSTALL_CRM.cmd`.
+
+The installer automatically installs dependencies, builds the frontend, creates
+the `CRM Web Server` task in Windows Task Scheduler, starts the server, and opens
+`http://localhost:3002/` in the browser. The task starts again after every
+Windows logon and restarts the server after a failure.
+
+Workspace data is stored in `DataBase`. Back up this directory and preserve it
+when updating the application. Server output is stored in `logs/crm-server.log`.
+
+## Manual development commands
 
 ```bash
-npm install
+npm ci
 npm run build
 npm start
 ```
 
-Open `http://localhost:3002/` in a browser. Copy `dist`, `server.js`, `DataBase`, `package.json`, and `package-lock.json` to the other computer, then run the same commands there.
-
-## Windows automatic startup
-
-After building the project, run PowerShell once from the project folder:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\scripts\install-crm-autostart.ps1
-```
-
-Windows Task Scheduler will start the server automatically after your user logs in. The server log is written to `logs/crm-server.log`. Open `http://localhost:3002/` to use the app.
+Do not open `dist/index.html` directly with `file://`. Use
+`http://localhost:3002/`.
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
