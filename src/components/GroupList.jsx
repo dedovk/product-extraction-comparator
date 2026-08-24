@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 
-function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll = false }) {
-    const [selectedItems, setSelectedItems] = useState([])
+function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, showSelectAll = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false }) {
+    const [localSelectedItems, setLocalSelectedItems] = useState([])
     const [expandedGroups, setExpandedGroups] = useState(new Set())
+    const selectedItems = Array.isArray(selectedItemIds) ? selectedItemIds : localSelectedItems
 
     const availableItemIds = useMemo(
         () => new Set(groups.flatMap((group) => group.items.map((item) => item.id))),
@@ -22,8 +23,18 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
             }))
             .filter((group) => group.items.length > 0)
 
-        onSelectionChange?.(selectedGroups)
-    }, [groups, activeSelectedItems, onSelectionChange])
+        if (!Array.isArray(selectedItemIds)) onSelectionChange?.(selectedGroups)
+    }, [groups, activeSelectedItems, onSelectionChange, selectedItemIds])
+
+    function updateSelectedItems(updater) {
+        const nextItems = typeof updater === 'function' ? updater(selectedItems) : updater
+
+        if (Array.isArray(selectedItemIds)) {
+            onSelectedItemIdsChange?.(nextItems)
+        } else {
+            setLocalSelectedItems(nextItems)
+        }
+    }
 
     function formatPrice(item) {
         if (typeof item.price === 'number') {
@@ -31,6 +42,10 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
         }
 
         return item.price
+    }
+
+    function getItemDisplayName(item) {
+        return item.name || item.name_ua || 'Без назви'
     }
 
     function getAvailabilityTag(item) {
@@ -41,8 +56,14 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
         return item.available ? 'Є в наявності' : 'Нема в наявності'
     }
 
+    function changeAvailability(item, value) {
+        Promise.resolve(onAvailabilityChange?.(item.id, value === 'true')).catch((error) => {
+            console.error(error)
+        })
+    }
+
     function toggleItem(itemId) {
-        setSelectedItems((currentItems) => {
+        updateSelectedItems((currentItems) => {
             const nextItems = currentItems.includes(itemId)
                 ? currentItems.filter((currentItem) => currentItem !== itemId)
                 : [...currentItems, itemId]
@@ -55,7 +76,7 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
         const groupItemIds = group.items.map((item) => item.id)
         const allSelected = groupItemIds.every((itemId) => activeSelectedItems.includes(itemId))
 
-        setSelectedItems((currentItems) => {
+        updateSelectedItems((currentItems) => {
             const nextItems = allSelected
                 ? currentItems.filter((itemId) => !groupItemIds.includes(itemId))
                 : [...new Set([...currentItems, ...groupItemIds])]
@@ -67,9 +88,11 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
     function toggleAllItems() {
         const allItemIds = groups.flatMap((group) => group.items.map((item) => item.id))
         const allSelected = allItemIds.length > 0 && allItemIds.every((itemId) => selectedItems.includes(itemId))
-        const nextItems = allSelected ? [] : allItemIds
+        const nextItems = allSelected
+            ? selectedItems.filter((itemId) => !allItemIds.includes(itemId))
+            : [...new Set([...selectedItems, ...allItemIds])]
 
-        setSelectedItems(nextItems)
+        updateSelectedItems(nextItems)
     }
 
     const allItemIds = groups.flatMap((group) => group.items.map((item) => item.id))
@@ -107,8 +130,8 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
                 <section className="group" key={group.id}>
                     <div className="group-heading">
                         <button
-                            aria-expanded={expandedGroups.has(group.id)}
-                            aria-label={`${expandedGroups.has(group.id) ? 'Сховати' : 'Показати'} товари групи ${group.name}`}
+                            aria-expanded={expandAllGroups || expandedGroups.has(group.id)}
+                            aria-label={`${expandAllGroups || expandedGroups.has(group.id) ? 'Сховати' : 'Показати'} товари групи ${group.name}`}
                             className="group-expand-button"
                             onClick={() => toggleExpandedGroup(group.id)}
                             type="button"
@@ -137,11 +160,11 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
                         <h2>{group.name}</h2>
                         <span className="item-count">{group.items.length} товарів</span>
                     </div>
-                    {expandedGroups.has(group.id) && (
+                    {(expandAllGroups || expandedGroups.has(group.id)) && (
                         <ul className="subgroup-list">
                             {group.items.map((item) => (
                                 <li className="subgroup-item" key={item.id}>
-                                    <label className="item-checkbox" aria-label={`Вибрати ${item.name}`}>
+                                    <label className="item-checkbox" aria-label={`Вибрати ${getItemDisplayName(item)}`}>
                                         <input
                                             checked={activeSelectedItems.includes(item.id)}
                                             onChange={() => toggleItem(item.id)}
@@ -149,12 +172,25 @@ function GroupList({ groups, showPrice = true, onSelectionChange, showSelectAll 
                                         />
                                         <span className="checkbox-ui" aria-hidden="true" />
                                     </label>
-                                    <img className="item-image" src={item.image} alt={item.name} />
+                                    <img className="item-image" src={item.image} alt={getItemDisplayName(item)} />
                                     <span className="item-name">
-                                        <span className="item-name-text">{item.name}</span>
-                                        <span className={`item-availability-tag ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}>
-                                            {getAvailabilityTag(item)}
-                                        </span>
+                                        <span className="item-name-text">{getItemDisplayName(item)}</span>
+                                        {item.isNew === true && <span className="item-new-tag">Новий</span>}
+                                        {onAvailabilityChange ? (
+                                            <select
+                                                aria-label={`Змінити наявність ${getItemDisplayName(item)}`}
+                                                className={`item-availability-tag item-availability-select ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}
+                                                onChange={(event) => changeAvailability(item, event.target.value)}
+                                                value={item.available ? 'true' : 'false'}
+                                            >
+                                                <option value="true">Є в наявності</option>
+                                                <option value="false">Нема в наявності</option>
+                                            </select>
+                                        ) : (
+                                            <span className={`item-availability-tag ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}>
+                                                {getAvailabilityTag(item)}
+                                            </span>
+                                        )}
                                     </span>
                                     {showPrice && <span className="item-price">{formatPrice(item)}</span>}
                                 </li>

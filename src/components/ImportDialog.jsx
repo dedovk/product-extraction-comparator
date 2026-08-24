@@ -4,11 +4,20 @@ import GroupList from './GroupList'
 function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) {
     const [link, setLink] = useState('')
     const [isSubmitting, setIsSubmitting] = useState(false)
+    const [isApplying, setIsApplying] = useState(false)
     const [submitError, setSubmitError] = useState('')
-    const [comparisonGroups, setComparisonGroups] = useState(null)
-    const [selectedGroups, setSelectedGroups] = useState([])
-    const hasNewItems = comparisonGroups?.length > 0
-    const totalItems = comparisonGroups?.reduce((total, group) => total + group.items.length, 0) || 0
+    const [comparisonResult, setComparisonResult] = useState(null)
+    const [selectedAddedItemIds, setSelectedAddedItemIds] = useState([])
+    const [selectedRemovedItemIds, setSelectedRemovedItemIds] = useState([])
+    const [expandedSections, setExpandedSections] = useState(new Set(['added', 'removed']))
+    const addedGroups = comparisonResult?.added || []
+    const removedGroups = comparisonResult?.removed || []
+    const hasComparison = comparisonResult !== null
+    const hasNewItems = addedGroups.length > 0
+    const hasRemovedItems = removedGroups.length > 0
+    const hasResults = hasNewItems || hasRemovedItems
+    const totalAddedItems = addedGroups.reduce((total, group) => total + group.items.length, 0)
+    const totalRemovedItems = removedGroups.reduce((total, group) => total + group.items.length, 0)
 
     useEffect(() => {
         function handleKeyDown(event) {
@@ -28,11 +37,16 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
 
         setIsSubmitting(true)
         setSubmitError('')
-        setComparisonGroups(null)
+        setComparisonResult(null)
+        setSelectedAddedItemIds([])
+        setSelectedRemovedItemIds([])
 
         try {
-            const newGroups = await onCompare(link.trim(), workspaceName)
-            setComparisonGroups(newGroups)
+            const result = await onCompare(link.trim(), workspaceName)
+            setComparisonResult(Array.isArray(result) ? { added: result, removed: [] } : {
+                added: result?.added || [],
+                removed: result?.removed || [],
+            })
         } catch (error) {
             setSubmitError(error.message)
         } finally {
@@ -40,12 +54,98 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
         }
     }
 
+    async function handleApply() {
+        if (!selectedAddedItemIds.length && !selectedRemovedItemIds.length) return
+
+        setIsApplying(true)
+        setSubmitError('')
+
+        try {
+            await onAdd(
+                filterGroupsByItemIds(addedGroups, selectedAddedItemIds),
+                filterGroupsByItemIds(removedGroups, selectedRemovedItemIds),
+            )
+        } catch (error) {
+            setSubmitError(error.message)
+        } finally {
+            setIsApplying(false)
+        }
+    }
+
+    function filterGroupsByItemIds(groups, itemIds) {
+        const selectedIds = new Set(itemIds)
+
+        return groups
+            .map((group) => ({
+                ...group,
+                items: group.items.filter((item) => selectedIds.has(item.id)),
+            }))
+            .filter((group) => group.items.length > 0)
+    }
+
+    function toggleSection(section) {
+        setExpandedSections((currentSections) => {
+            const nextSections = new Set(currentSections)
+            if (nextSections.has(section)) {
+                nextSections.delete(section)
+            } else {
+                nextSections.add(section)
+            }
+            return nextSections
+        })
+    }
+
+    function renderComparisonSection(section, title, groups, selectedIds, setSelectedIds) {
+        const itemIds = groups.flatMap((group) => group.items.map((item) => item.id))
+        const selectedCount = itemIds.filter((itemId) => selectedIds.includes(itemId)).length
+        const allSelected = itemIds.length > 0 && selectedCount === itemIds.length
+        const partiallySelected = selectedCount > 0 && !allSelected
+        const isExpanded = expandedSections.has(section)
+
+        return (
+            <section className="comparison-section">
+                <div className="comparison-section-heading">
+                    <button
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? 'Сховати' : 'Показати'} ${title.toLowerCase()}`}
+                        className="group-expand-button"
+                        onClick={() => toggleSection(section)}
+                        type="button"
+                    >
+                        <span aria-hidden="true">›</span>
+                    </button>
+                    <label className="item-checkbox group-checkbox" aria-label={`Вибрати всі: ${title}`}>
+                        <input
+                            checked={allSelected}
+                            onChange={() => setSelectedIds(allSelected ? [] : itemIds)}
+                            ref={(element) => {
+                                if (element) element.indeterminate = partiallySelected
+                            }}
+                            type="checkbox"
+                        />
+                        <span className="checkbox-ui" aria-hidden="true" />
+                    </label>
+                    <h3>{title}</h3>
+                    <span className="item-count">{itemIds.length} товарів</span>
+                </div>
+                {isExpanded && (
+                    <GroupList
+                        groups={groups}
+                        onSelectedItemIdsChange={setSelectedIds}
+                        selectedItemIds={selectedIds}
+                        showPrice={false}
+                    />
+                )}
+            </section>
+        )
+    }
+
     return (
         <div className="dialog-backdrop" onMouseDown={onClose}>
             <section
                 aria-labelledby="import-title"
                 aria-modal="true"
-                className={`dialog ${hasNewItems ? 'dialog--results' : ''}`}
+                className={`dialog ${hasResults ? 'dialog--results' : ''}`}
                 onMouseDown={(event) => event.stopPropagation()}
                 role="dialog"
             >
@@ -59,15 +159,15 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                     </button>
                 </div>
 
-                {comparisonGroups && (
+                {hasComparison && (
                     <div className="comparison-summary" role="status">
-                        <span><strong>{comparisonGroups.length}</strong> {comparisonGroups.length === 1 ? 'група' : 'груп'}</span>
-                        <span><strong>{totalItems}</strong> {totalItems === 1 ? 'товар' : 'товарів'}</span>
+                        <span>Додано: <strong>{totalAddedItems}</strong> {totalAddedItems === 1 ? 'товар' : 'товарів'}</span>
+                        <span>Видалено: <strong>{totalRemovedItems}</strong> {totalRemovedItems === 1 ? 'товар' : 'товарів'}</span>
                     </div>
                 )}
 
                 <form onSubmit={handleSubmit}>
-                    {!hasNewItems && (
+                    {!hasResults && (
                         <div className="field-group">
                             <label className="field-label" htmlFor="import-link">Посилання</label>
                             <input
@@ -82,28 +182,33 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                         </div>
                     )}
 
-                    {comparisonGroups && (
-                        comparisonGroups.length > 0
-                            ? <div className="comparison-results"><GroupList groups={comparisonGroups} onSelectionChange={setSelectedGroups} showPrice={false} /></div>
-                            : <p className="comparison-empty" role="status">Немає нових товарів.</p>
+                    {hasComparison && (
+                        hasResults
+                            ? (
+                                <div className="comparison-results">
+                                    {hasNewItems && renderComparisonSection('added', 'Нові товари', addedGroups, selectedAddedItemIds, setSelectedAddedItemIds)}
+                                    {hasRemovedItems && renderComparisonSection('removed', 'Видалені товари', removedGroups, selectedRemovedItemIds, setSelectedRemovedItemIds)}
+                                </div>
+                            )
+                            : <p className="comparison-empty" role="status">Нових або видалених товарів немає.</p>
                     )}
 
                     <div className="dialog-actions">
                         <button className="cancel-button" onClick={onClose} type="button">Скасувати</button>
-                        {hasNewItems ? (
+                        {hasResults ? (
                             <>
-                                <button className="cancel-button" disabled={!selectedGroups.length} onClick={() => onDownload(selectedGroups)} type="button">
+                                <button className="cancel-button" disabled={!selectedAddedItemIds.length} onClick={() => onDownload(filterGroupsByItemIds(addedGroups, selectedAddedItemIds))} type="button">
                                     Експорт XML
                                 </button>
-                                <button className="dialog-import-button" disabled={!selectedGroups.length} onClick={() => onAdd(selectedGroups)} type="button">
-                                    Додати
+                                <button className="dialog-import-button" disabled={isApplying || (!selectedAddedItemIds.length && !selectedRemovedItemIds.length)} onClick={handleApply} type="button">
+                                    {isApplying ? 'Оновлення...' : 'Застосувати'}
                                 </button>
                             </>
-                        ) : (
+                        ) : !hasComparison ? (
                             <button className="dialog-import-button" disabled={!link.trim() || !workspaceName || isSubmitting} type="submit">
                                 {isSubmitting ? 'Імпортування...' : 'Імпортувати'}
                             </button>
-                        )}
+                        ) : null}
                     </div>
                     {submitError && <p className="dialog-error" role="alert">{submitError}</p>}
                 </form>
