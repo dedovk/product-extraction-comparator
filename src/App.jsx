@@ -1,8 +1,50 @@
-import { useEffect, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import './App.css'
 import GroupList from './components/GroupList'
 import ImportDialog from './components/ImportDialog'
+import ProductFilters from './components/ProductFilters'
 import TabDialog from './components/TabDialog'
+import WorkspaceLogs from './components/WorkspaceLogs'
+import { createDefaultProductFilters, getActiveProductFilterCount } from './productFilters'
+
+function normalizeSearchText(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+}
+
+function ProductSearch({ onSearchChange }) {
+  const [inputValue, setInputValue] = useState('')
+  const deferredInputValue = useDeferredValue(inputValue)
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      onSearchChange(deferredInputValue)
+    }, 200)
+
+    return () => window.clearTimeout(timeoutId)
+  }, [deferredInputValue, onSearchChange])
+
+  function clearSearch() {
+    setInputValue('')
+    onSearchChange('')
+  }
+
+  return (
+    <label className="product-search">
+      <span aria-hidden="true">⌕</span>
+      <input
+        aria-label="Пошук товарів або груп"
+        onChange={(event) => setInputValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') clearSearch()
+        }}
+        placeholder="Назва товару, групи або ID"
+        type="search"
+        value={inputValue}
+      />
+      {inputValue && <button aria-label="Очистити пошук" onClick={clearSearch} type="button">×</button>}
+    </label>
+  )
+}
 
 function App() {
   const [tabs, setTabs] = useState([])
@@ -10,13 +52,62 @@ function App() {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false)
   const [groups, setGroups] = useState([])
-  const [selectedGroups, setSelectedGroups] = useState([])
-  const [groupListVersion, setGroupListVersion] = useState(0)
+  const [selectedItemIds, setSelectedItemIds] = useState([])
   const [isLoadingWorkspaces, setIsLoadingWorkspaces] = useState(true)
   const [isLoadingGroups, setIsLoadingGroups] = useState(true)
   const [workspaceError, setWorkspaceError] = useState('')
   const [groupsError, setGroupsError] = useState('')
   const [isExporting, setIsExporting] = useState(false)
+  const [productFilters, setProductFilters] = useState(createDefaultProductFilters)
+  const [deletingTabId, setDeletingTabId] = useState()
+  const [workspaceView, setWorkspaceView] = useState('items')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResetVersion, setSearchResetVersion] = useState(0)
+
+  const normalizedSearchQuery = normalizeSearchText(searchQuery)
+  const visibleGroups = useMemo(() => groups
+    .map((group) => {
+      if (productFilters.groupIds.length > 0 && !productFilters.groupIds.includes(group.id)) {
+        return { ...group, items: [] }
+      }
+
+      const minPrice = productFilters.minPrice === '' ? null : Number(productFilters.minPrice)
+      const maxPrice = productFilters.maxPrice === '' ? null : Number(productFilters.maxPrice)
+      const items = group.items.filter((item) => {
+        if (productFilters.availability === 'available' && item.available !== true) return false
+        if (productFilters.availability === 'missing' && item.available !== false) return false
+        if (productFilters.onlyNew && item.isNew !== true) return false
+        if (minPrice !== null && (typeof item.price !== 'number' || item.price < minPrice)) return false
+        if (maxPrice !== null && (typeof item.price !== 'number' || item.price > maxPrice)) return false
+        return true
+      })
+      if (!normalizedSearchQuery) return { ...group, items }
+
+      const groupMatches = normalizeSearchText(group.name).includes(normalizedSearchQuery)
+      if (groupMatches) return { ...group, items }
+
+      return {
+        ...group,
+        items: items.filter((item) => [item.id, item.name, item.name_ua]
+          .some((value) => normalizeSearchText(value).includes(normalizedSearchQuery))),
+      }
+    })
+    .filter((group) => group.items.length > 0), [groups, normalizedSearchQuery, productFilters])
+  const activeProductFilterCount = getActiveProductFilterCount(productFilters)
+  const selectedGroups = useMemo(() => {
+    const selectedIds = new Set(selectedItemIds)
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => selectedIds.has(item.id)),
+      }))
+      .filter((group) => group.items.length > 0)
+  }, [groups, selectedItemIds])
+
+  function clearProductSearch() {
+    setSearchQuery('')
+    setSearchResetVersion((version) => version + 1)
+  }
 
   useEffect(() => {
     async function loadWorkspaces() {
@@ -40,7 +131,7 @@ function App() {
   useEffect(() => {
     if (!activeTab) {
       setGroups([])
-      setSelectedGroups([])
+      setSelectedItemIds([])
       setIsLoadingGroups(false)
       return
     }
@@ -51,7 +142,7 @@ function App() {
       setIsLoadingGroups(true)
       setGroupsError('')
       setGroups([])
-      setSelectedGroups([])
+      setSelectedItemIds([])
 
       try {
         const response = await fetch(`/api/workspaces/${encodeURIComponent(activeTab)}`, {
@@ -102,6 +193,9 @@ function App() {
     const newWorkspace = data.workspace
     setTabs((currentTabs) => [...currentTabs, newWorkspace])
     setActiveTab(newWorkspace.id)
+    setSearchQuery('')
+    setProductFilters(createDefaultProductFilters())
+    setWorkspaceView('items')
     setGroups(newWorkspace.groups)
     setIsDialogOpen(false)
   }
@@ -129,32 +223,33 @@ function App() {
     return data
   }
 
-  async function updateWorkspace(groupsToAdd) {
+  async function updateWorkspace(groupsToAdd = [], groupsToRemove = []) {
     const workspaceName = tabs.find((tab) => tab.id === activeTab)?.name
-    const selectedGroups = groupsToAdd
+    const normalizeGroups = (groups) => groups
       .map((group) => ({
         id: group.id,
         name: group.name,
         items: group.items.filter((item) => item.id),
       }))
       .filter((group) => group.id && group.items.length > 0)
+    const itemsToAdd = normalizeGroups(groupsToAdd)
+    const itemsToRemove = normalizeGroups(groupsToRemove)
 
-    if (!workspaceName || selectedGroups.length === 0) {
+    if (!workspaceName || (itemsToAdd.length === 0 && itemsToRemove.length === 0)) {
       throw new Error('Виберіть хоча б один товар')
     }
 
     const response = await fetch('/api/workspaces/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceName, groups: selectedGroups }),
+      body: JSON.stringify({ workspaceName, itemsToAdd, itemsToRemove }),
     })
 
     const responseData = await response.json()
     if (!response.ok) throw new Error(responseData.error || 'Не вдалося оновити робочий простір')
 
     setGroups(responseData.workspace.groups)
-    setSelectedGroups([])
-    setGroupListVersion((version) => version + 1)
+    setSelectedItemIds([])
     setIsImportDialogOpen(false)
   }
 
@@ -208,17 +303,70 @@ function App() {
     }
   }
 
-  function removeTab(tabIdToRemove) {
-    setTabs((currentTabs) => {
-      const removedIndex = currentTabs.findIndex((tab) => tab.id === tabIdToRemove)
-      const nextTabs = currentTabs.filter((tab) => tab.id !== tabIdToRemove)
+  async function updateItemAvailability(itemId, isAvailable) {
+    const workspace = tabs.find((tab) => tab.id === activeTab)?.name
 
-      if (activeTab === tabIdToRemove) {
-        setActiveTab(nextTabs[Math.min(removedIndex, nextTabs.length - 1)]?.id)
+    if (!workspace || !itemId) {
+      throw new Error('Workspace or item not found')
+    }
+
+    setGroupsError('')
+
+    const response = await fetch('/api/items/availability', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspace, id: itemId, isAvailable }),
+    })
+    const responseData = await response.json().catch(() => ({}))
+
+    if (!response.ok) {
+      const message = responseData.error || 'Не вдалося оновити наявність товару'
+      setGroupsError(message)
+      throw new Error(message)
+    }
+
+    setGroups(responseData.workspace.groups)
+  }
+
+  async function removeTab(tabIdToRemove) {
+    const tabToRemove = tabs.find((tab) => tab.id === tabIdToRemove)
+    if (!tabToRemove || deletingTabId) return
+
+    const shouldDelete = window.confirm(
+      `Видалити робочий простір “${tabToRemove.name}”? JSON та XML файли буде остаточно видалено з DataBase.`,
+    )
+    if (!shouldDelete) return
+
+    setDeletingTabId(tabIdToRemove)
+    setWorkspaceError('')
+
+    try {
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(tabIdToRemove)}`, {
+        method: 'DELETE',
+      })
+      const responseData = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(responseData.error || 'Не вдалося видалити робочий простір')
       }
 
-      return nextTabs
-    })
+      setTabs((currentTabs) => {
+        const removedIndex = currentTabs.findIndex((tab) => tab.id === tabIdToRemove)
+        const nextTabs = currentTabs.filter((tab) => tab.id !== tabIdToRemove)
+
+        if (activeTab === tabIdToRemove) {
+          setActiveTab(nextTabs[Math.min(removedIndex, nextTabs.length - 1)]?.id)
+          setSearchQuery('')
+          setProductFilters(createDefaultProductFilters())
+        }
+
+        return nextTabs
+      })
+    } catch (error) {
+      setWorkspaceError(error.message)
+    } finally {
+      setDeletingTabId(undefined)
+    }
   }
 
   return (
@@ -235,12 +383,13 @@ function App() {
               className={`tab ${activeTab === tab.id ? 'tab--active' : ''}`}
               key={tab.id}
             >
-              <button className="tab-select" onClick={() => setActiveTab(tab.id)} type="button">
+              <button className="tab-select" onClick={() => { setActiveTab(tab.id); setWorkspaceView('items'); setSearchQuery(''); setProductFilters(createDefaultProductFilters()) }} type="button">
                 {tab.name}
               </button>
               <button
                 aria-label={`Закрити ${tab.name}`}
                 className="tab-close"
+                disabled={deletingTabId === tab.id}
                 onClick={() => removeTab(tab.id)}
                 type="button"
               >
@@ -275,19 +424,81 @@ function App() {
             <p className="eyebrow">Робочий простір / {tabs.find((tab) => tab.id === activeTab)?.name || 'Огляд'}</p>
             <h1 id="workspace-title">Ваш робочий простір</h1>
           </div>
+          {workspaceView === 'items' && <div className="workspace-tools">
+            <ProductSearch
+              key={`${activeTab}-${searchResetVersion}`}
+              onSearchChange={setSearchQuery}
+            />
+            <ProductFilters filters={productFilters} groups={groups} onApply={setProductFilters} />
+          </div>}
         </div>
 
-        {(isLoadingWorkspaces || isLoadingGroups) && <p className="groups-message">Завантаження робочого простору...</p>}
-        {workspaceError && <p className="groups-message groups-message--error">{workspaceError}</p>}
-        {groupsError && <p className="groups-message groups-message--error">{groupsError}</p>}
-        {!isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && (
+        {workspaceView === 'items' && activeProductFilterCount > 0 && (
+          <div className="active-filter-chips" aria-label="Активні фільтри">
+            {productFilters.availability !== 'all' && (
+              <button onClick={() => setProductFilters((filters) => ({ ...filters, availability: 'all' }))} type="button">
+                {productFilters.availability === 'available' ? 'Є в наявності' : 'Немає в наявності'} <span>×</span>
+              </button>
+            )}
+            {productFilters.onlyNew && (
+              <button onClick={() => setProductFilters((filters) => ({ ...filters, onlyNew: false }))} type="button">
+                Тільки нові <span>×</span>
+              </button>
+            )}
+            {(productFilters.minPrice !== '' || productFilters.maxPrice !== '') && (
+              <button onClick={() => setProductFilters((filters) => ({ ...filters, minPrice: '', maxPrice: '' }))} type="button">
+                Ціна: {productFilters.minPrice || '0'}–{productFilters.maxPrice || '∞'} UAH <span>×</span>
+              </button>
+            )}
+            {productFilters.groupIds.length > 0 && (
+              <button onClick={() => setProductFilters((filters) => ({ ...filters, groupIds: [] }))} type="button">
+                Групи: {productFilters.groupIds.length} <span>×</span>
+              </button>
+            )}
+            <button className="active-filter-reset" onClick={() => setProductFilters(createDefaultProductFilters())} type="button">
+              Скинути всі
+            </button>
+          </div>
+        )}
+
+        {activeTab && <nav className="workspace-view-tabs" aria-label="Вміст робочого простору">
+          <button
+            className={workspaceView === 'items' ? 'workspace-view-tab workspace-view-tab--active' : 'workspace-view-tab'}
+            onClick={() => setWorkspaceView('items')}
+            type="button"
+          >
+            Товари
+          </button>
+          <button
+            className={workspaceView === 'logs' ? 'workspace-view-tab workspace-view-tab--active' : 'workspace-view-tab'}
+            onClick={() => setWorkspaceView('logs')}
+            type="button"
+          >
+            Історія змін
+          </button>
+        </nav>}
+
+        {workspaceView === 'items' && (isLoadingWorkspaces || isLoadingGroups) && <p className="groups-message">Завантаження робочого простору...</p>}
+        {workspaceView === 'items' && workspaceError && <p className="groups-message groups-message--error">{workspaceError}</p>}
+        {workspaceView === 'items' && groupsError && <p className="groups-message groups-message--error">{groupsError}</p>}
+        {workspaceView === 'items' && !isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && visibleGroups.length === 0 && (
+          <div className="groups-message">
+            <p>{normalizedSearchQuery ? `За запитом “${searchQuery.trim()}” товарів або груп не знайдено.` : 'За вибраними фільтрами товарів не знайдено.'}</p>
+            {normalizedSearchQuery && <button className="select-all-button" onClick={clearProductSearch} type="button">Очистити пошук</button>}
+            {activeProductFilterCount > 0 && <button className="select-all-button" onClick={() => setProductFilters(createDefaultProductFilters())} type="button">Скинути фільтри</button>}
+          </div>
+        )}
+        {workspaceView === 'items' && !isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && visibleGroups.length > 0 && (
           <GroupList
-            key={groupListVersion}
-            groups={groups}
-            onSelectionChange={setSelectedGroups}
+            expandAllGroups={Boolean(normalizedSearchQuery)}
+            groups={visibleGroups}
+            onAvailabilityChange={updateItemAvailability}
+            onSelectedItemIdsChange={setSelectedItemIds}
+            selectedItemIds={selectedItemIds}
             showSelectAll
           />
         )}
+        {workspaceView === 'logs' && activeTab && <WorkspaceLogs key={activeTab} workspaceId={activeTab} />}
       </section>
 
       {isDialogOpen && <TabDialog onClose={() => setIsDialogOpen(false)} onCreate={createTab} />}
