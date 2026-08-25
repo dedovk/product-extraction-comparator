@@ -170,12 +170,27 @@ function App() {
     setIsDialogOpen(true)
   }
 
-  async function createTab(name, link) {
-    const response = await fetch('/api/groups/import', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, link }),
-    })
+  async function createTab(name, source) {
+    const isFileImport = source?.type === 'file'
+    const response = await fetch(
+      isFileImport
+        ? `/api/workspaces/import-file?name=${encodeURIComponent(name)}`
+        : '/api/groups/import',
+      isFileImport
+        ? {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/xml',
+            'X-File-Name': encodeURIComponent(source.file.name),
+          },
+          body: source.file,
+        }
+        : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, link: source?.link || '' }),
+        },
+    )
 
     const responseText = await response.text()
     let data
@@ -200,12 +215,27 @@ function App() {
     setIsDialogOpen(false)
   }
 
-  async function compareWorkspace(link, workspaceName) {
-    const response = await fetch('/api/workspaces/compare', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ link, workspaceName }),
-    })
+  async function compareWorkspace(source, workspaceName) {
+    const isFileImport = source?.type === 'file'
+    const response = await fetch(
+      isFileImport
+        ? `/api/workspaces/compare-file?workspaceName=${encodeURIComponent(workspaceName)}`
+        : '/api/workspaces/compare',
+      isFileImport
+        ? {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/xml',
+            'X-File-Name': encodeURIComponent(source.file.name),
+          },
+          body: source.file,
+        }
+        : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ link: source?.link || '', workspaceName }),
+        },
+    )
 
     const responseText = await response.text()
     let data

@@ -1323,6 +1323,137 @@ h1 {
     margin-top: 18px;
 }
 
+.field-group + .import-source-picker {
+    margin-top: 18px;
+}
+
+.import-source-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    margin-bottom: 18px;
+    padding: 4px;
+    background: #f3f6f4;
+    border-radius: 8px;
+}
+
+.import-source-tab {
+    padding: 9px 12px;
+    color: #71807d;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.import-source-tab:hover:not(:disabled) {
+    color: #26323b;
+}
+
+.import-source-tab--active {
+    color: #26323b;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(38, 50, 59, 0.12);
+}
+
+.import-source-tab:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+.import-file-dropzone {
+    display: grid;
+    min-height: 112px;
+    place-content: center;
+    gap: 6px;
+    padding: 18px;
+    color: #71807d;
+    background: #fbfcfb;
+    border: 1px dashed #b8c8c1;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: center;
+    transition: 150ms ease;
+    box-sizing: border-box;
+}
+
+.import-file-dropzone:hover,
+.import-file-dropzone--dragging {
+    color: #b64f36;
+    background: #fff7f4;
+    border-color: #e26d4e;
+}
+
+.import-file-dropzone input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.import-file-dropzone strong {
+    color: #26323b;
+    font-size: 13px;
+}
+
+.import-file-dropzone span {
+    font-size: 11px;
+}
+
+.import-file-summary {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 9px;
+    padding: 10px 12px;
+    background: #f3f6f4;
+    border-radius: 7px;
+}
+
+.import-file-summary > div {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+}
+
+.import-file-summary strong {
+    overflow: hidden;
+    color: #26323b;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.import-file-summary span {
+    color: #82908d;
+    font-size: 10px;
+}
+
+.import-file-summary button {
+    display: grid;
+    width: 26px;
+    height: 26px;
+    flex: 0 0 26px;
+    place-items: center;
+    padding: 0;
+    color: #82908d;
+    background: #fff;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 17px;
+}
+
+.import-file-summary button:hover:not(:disabled) {
+    color: #a34d3b;
+}
+
 .field-input {
     width: 100%;
     padding: 12px 13px;

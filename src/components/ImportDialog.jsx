@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
 import GroupList from './GroupList'
+import ImportSourcePicker from './ImportSourcePicker'
 
 function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) {
+    const [sourceType, setSourceType] = useState('link')
     const [link, setLink] = useState('')
+    const [file, setFile] = useState(null)
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [isApplying, setIsApplying] = useState(false)
     const [submitError, setSubmitError] = useState('')
@@ -19,6 +22,28 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
     const totalAddedItems = addedGroups.reduce((total, group) => total + group.items.length, 0)
     const totalRemovedItems = removedGroups.reduce((total, group) => total + group.items.length, 0)
 
+    function resetComparison() {
+        setComparisonResult(null)
+        setSelectedAddedItemIds([])
+        setSelectedRemovedItemIds([])
+    }
+
+    function changeSourceType(nextSourceType) {
+        setSourceType(nextSourceType)
+        setSubmitError('')
+        resetComparison()
+    }
+
+    function changeLink(nextLink) {
+        setLink(nextLink)
+        resetComparison()
+    }
+
+    function changeFile(nextFile) {
+        setFile(nextFile)
+        resetComparison()
+    }
+
     useEffect(() => {
         function handleKeyDown(event) {
             if (event.key === 'Escape') {
@@ -33,16 +58,18 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
     async function handleSubmit(event) {
         event.preventDefault()
 
-        if (!link.trim()) return
+        if (sourceType === 'file' ? !file : !link.trim()) return
 
         setIsSubmitting(true)
         setSubmitError('')
-        setComparisonResult(null)
-        setSelectedAddedItemIds([])
-        setSelectedRemovedItemIds([])
+        resetComparison()
 
         try {
-            const result = await onCompare(link.trim(), workspaceName)
+            const result = await onCompare({
+                type: sourceType,
+                link: link.trim(),
+                file,
+            }, workspaceName)
             setComparisonResult(Array.isArray(result) ? { added: result, removed: [] } : {
                 added: result?.added || [],
                 removed: result?.removed || [],
@@ -168,18 +195,16 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
 
                 <form onSubmit={handleSubmit}>
                     {!hasResults && (
-                        <div className="field-group">
-                            <label className="field-label" htmlFor="import-link">Посилання</label>
-                            <input
-                                autoFocus
-                                className="field-input"
-                                id="import-link"
-                                onChange={(event) => setLink(event.target.value)}
-                                placeholder="https://example.com/feed.xml"
-                                type="url"
-                                value={link}
-                            />
-                        </div>
+                        <ImportSourcePicker
+                            disabled={isSubmitting}
+                            file={file}
+                            link={link}
+                            onError={setSubmitError}
+                            onFileChange={changeFile}
+                            onLinkChange={changeLink}
+                            onSourceTypeChange={changeSourceType}
+                            sourceType={sourceType}
+                        />
                     )}
 
                     {hasComparison && (
@@ -205,7 +230,11 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                                 </button>
                             </>
                         ) : !hasComparison ? (
-                            <button className="dialog-import-button" disabled={!link.trim() || !workspaceName || isSubmitting} type="submit">
+                            <button
+                                className="dialog-import-button"
+                                disabled={(sourceType === 'file' ? !file : !link.trim()) || !workspaceName || isSubmitting}
+                                type="submit"
+                            >
                                 {isSubmitting ? 'Імпортування...' : 'Імпортувати'}
                             </button>
                         ) : null}

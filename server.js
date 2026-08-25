@@ -8,6 +8,10 @@ const app = express()
 // Збільшуємо ліміт для великих експортів (100 MB замість стандартних 100 KB)
 app.use(express.json({ limit: '100mb' }))
 app.use(express.text({ limit: '100mb' }))
+const xmlBodyParser = express.text({
+    type: ['application/xml', 'text/xml', 'application/octet-stream'],
+    limit: '100mb',
+})
 const port = Number(process.env.API_PORT || 3002)
 const maxWorkspaceLogEntries = 7
 const databaseDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'DataBase')
@@ -453,7 +457,33 @@ async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
     }
 }
 
-async function loadFeedGroups(link) {
+function parseFeedXml(xml) {
+    if (typeof xml !== 'string' || !xml.trim()) {
+        throw new Error('XML feed is empty')
+    }
+
+    let document
+
+    try {
+        document = parser.parse(xml)
+    } catch {
+        throw new Error('The file does not contain valid XML')
+    }
+
+    const shop = document.yml_catalog?.shop
+
+    if (!shop) {
+        throw new Error('The XML does not contain a valid product feed')
+    }
+
+    return {
+        xml,
+        shop,
+        groups: normalizeGroups(shop, extractOfferXml(xml)),
+    }
+}
+
+async function loadFeed(link) {
     let sourceUrl
 
     try {
@@ -471,15 +501,11 @@ async function loadFeedGroups(link) {
         throw new Error(`Feed request failed with status ${response.status}`)
     }
 
-    const xml = await response.text()
-    const document = parser.parse(xml)
-    const shop = document.yml_catalog?.shop
+    return parseFeedXml(await response.text())
+}
 
-    if (!shop) {
-        throw new Error('The link does not contain a valid product feed')
-    }
-
-    return normalizeGroups(shop, extractOfferXml(xml))
+async function loadFeedGroups(link) {
+    return (await loadFeed(link)).groups
 }
 
 function normalizeItemName(name) {
@@ -580,14 +606,13 @@ function replaceOffersInXml(xml, selectedItems) {
     })
 }
 
-async function compareWorkspaceItems(link, workspaceName) {
+async function compareWorkspaceGroups(feedGroups, workspaceName) {
     const workspace = await loadWorkspaceByName(workspaceName)
 
     if (!workspace) {
         throw new Error('Workspace not found')
     }
 
-    const feedGroups = await loadFeedGroups(link)
     const existingItemIdentity = getWorkspaceItemIdentity(workspace)
     const feedItemIdentity = getWorkspaceItemIdentity({ groups: feedGroups })
 
@@ -597,38 +622,18 @@ async function compareWorkspaceItems(link, workspaceName) {
     }
 }
 
-async function importGroups(name, link) {
-    let sourceUrl
+async function compareWorkspaceItems(link, workspaceName) {
+    return compareWorkspaceGroups(await loadFeedGroups(link), workspaceName)
+}
 
-    try {
-        sourceUrl = new URL(link)
-    } catch {
-        throw new Error('Link must be a valid URL')
-    }
-
-    if (!['http:', 'https:'].includes(sourceUrl.protocol)) {
-        throw new Error('Link must use HTTP or HTTPS')
-    }
-
-    const response = await fetch(sourceUrl)
-    if (!response.ok) {
-        throw new Error(`Feed request failed with status ${response.status}`)
-    }
-
-    const xml = await response.text()
-    const document = parser.parse(xml)
-    const shop = document.yml_catalog?.shop
-
-    if (!shop) {
-        throw new Error('The link does not contain a valid product feed')
-    }
-
+async function saveImportedWorkspace(name, feed, source = {}) {
+    const { groups: sourceGroups, shop, xml } = feed
     const workspaceName = name || shop.name || shop.company || 'Imported workspace'
-    const sourceGroups = normalizeGroups(shop, extractOfferXml(xml))
     const workspace = {
         id: `import-${Date.now()}`,
         name: workspaceName,
-        link,
+        link: source.link || '',
+        sourceFileName: source.fileName || '',
         groups: sourceGroups,
     }
     const fileName = `${slugify(workspaceName)}-${Date.now()}.json`
@@ -642,11 +647,33 @@ async function importGroups(name, link) {
     return { workspace, fileName, xmlFileName: path.basename(xmlFilePath) }
 }
 
+async function importGroups(name, link) {
+    return saveImportedWorkspace(name, await loadFeed(link), { link })
+}
+
+async function importGroupsFromXml(name, xml, fileName) {
+    return saveImportedWorkspace(name, parseFeedXml(xml), { fileName })
+}
+
 function slugify(value) {
     return value
         .toLowerCase()
         .replace(/[^a-zа-яіїєґ0-9]+/gi, '-')
         .replace(/^-|-$/g, '') || 'group'
+}
+
+function getUploadedFileName(request) {
+    const encodedFileName = typeof request.headers['x-file-name'] === 'string'
+        ? request.headers['x-file-name']
+        : ''
+
+    if (!encodedFileName) return 'feed.xml'
+
+    try {
+        return decodeURIComponent(encodedFileName)
+    } catch {
+        return encodedFileName
+    }
 }
 
 app.get('/api/workspaces', async (_request, response) => {
@@ -745,6 +772,18 @@ app.post('/api/workspaces/import', async (request, response) => {
     }
 })
 
+app.post('/api/workspaces/import-file', xmlBodyParser, async (request, response) => {
+    const name = typeof request.query?.name === 'string' ? request.query.name.trim() : ''
+
+    try {
+        const result = await importGroupsFromXml(name, request.body, getUploadedFileName(request))
+        return response.status(200).json(result)
+    } catch (error) {
+        console.error(error)
+        return response.status(400).json({ error: error.message || 'Unable to import the XML file' })
+    }
+})
+
 app.post('/api/workspaces/compare', async (request, response) => {
     const link = typeof request.body?.link === 'string' ? request.body.link.trim() : ''
     const workspaceName = typeof request.body?.workspaceName === 'string' ? request.body.workspaceName.trim() : ''
@@ -759,6 +798,25 @@ app.post('/api/workspaces/compare', async (request, response) => {
     } catch (error) {
         console.error(error)
         return response.status(400).json({ error: error.message || 'Unable to compare workspace items' })
+    }
+})
+
+app.post('/api/workspaces/compare-file', xmlBodyParser, async (request, response) => {
+    const workspaceName = typeof request.query?.workspaceName === 'string'
+        ? request.query.workspaceName.trim()
+        : ''
+
+    if (!workspaceName) {
+        return response.status(400).json({ error: 'workspaceName is required' })
+    }
+
+    try {
+        const feedGroups = parseFeedXml(request.body).groups
+        const changes = await compareWorkspaceGroups(feedGroups, workspaceName)
+        return response.status(200).json(changes)
+    } catch (error) {
+        console.error(error)
+        return response.status(400).json({ error: error.message || 'Unable to compare the XML file' })
     }
 })
 

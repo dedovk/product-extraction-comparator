@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
+import ImportSourcePicker from './ImportSourcePicker'
 
 function TabDialog({ onClose, onCreate }) {
     const [name, setName] = useState('')
+    const [sourceType, setSourceType] = useState('link')
     const [link, setLink] = useState('')
+    const [file, setFile] = useState(null)
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [submitError, setSubmitError] = useState('')
 
@@ -21,13 +24,18 @@ function TabDialog({ onClose, onCreate }) {
         event.preventDefault()
         const trimmedName = name.trim()
         const trimmedLink = link.trim()
+        const hasSource = sourceType === 'file' ? Boolean(file) : Boolean(trimmedLink)
 
-        if (trimmedName && trimmedLink) {
+        if (trimmedName && hasSource) {
             setIsSubmitting(true)
             setSubmitError('')
 
             try {
-                await onCreate(trimmedName, trimmedLink)
+                await onCreate(trimmedName, {
+                    type: sourceType,
+                    link: trimmedLink,
+                    file,
+                })
             } catch (error) {
                 setSubmitError(error.message)
                 setIsSubmitting(false)
@@ -68,21 +76,24 @@ function TabDialog({ onClose, onCreate }) {
                         />
                     </div>
 
-                    <div className="field-group">
-                        <label className="field-label" htmlFor="tab-link">Ссылка</label>
-                        <input
-                            className="field-input"
-                            id="tab-link"
-                            onChange={(event) => setLink(event.target.value)}
-                            placeholder="https://example.com"
-                            type="url"
-                            value={link}
-                        />
-                    </div>
+                    <ImportSourcePicker
+                        disabled={isSubmitting}
+                        file={file}
+                        link={link}
+                        onError={setSubmitError}
+                        onFileChange={setFile}
+                        onLinkChange={setLink}
+                        onSourceTypeChange={setSourceType}
+                        sourceType={sourceType}
+                    />
 
                     <div className="dialog-actions">
                         <button className="cancel-button" onClick={onClose} type="button">Скасувати</button>
-                        <button className="dialog-import-button" disabled={!name.trim() || !link.trim() || isSubmitting} type="submit">
+                        <button
+                            className="dialog-import-button"
+                            disabled={!name.trim() || (sourceType === 'file' ? !file : !link.trim()) || isSubmitting}
+                            type="submit"
+                        >
                             {isSubmitting ? 'Імпортування...' : 'Імпортувати'}
                         </button>
                     </div>
