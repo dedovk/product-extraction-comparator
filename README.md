@@ -9,7 +9,9 @@
 The installer automatically installs dependencies, builds the frontend, creates
 the `CRM Web Server` task in Windows Task Scheduler, starts the server, and opens
 `http://localhost:3002/` in the browser. The task starts again after every
-Windows logon and restarts the server after a failure.
+Windows logon and keeps restarting the server after a failure. The watchdog
+retries indefinitely with a delay that grows from 3 to 60 seconds when the
+server repeatedly crashes.
 
 Workspace data is stored in `DataBase`. Back up this directory and preserve it
 when updating the application. Server output is stored in `logs/crm-server.log`.
