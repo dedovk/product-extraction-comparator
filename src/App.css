@@ -672,6 +672,25 @@ h1 {
     font-weight: 700;
 }
 
+.workspace-view-count {
+    display: inline-grid;
+    min-width: 20px;
+    min-height: 20px;
+    margin-left: 5px;
+    padding: 2px 6px;
+    place-items: center;
+    color: #61706e;
+    background: #edf2f0;
+    border-radius: 999px;
+    font-size: 10px;
+    line-height: 1;
+}
+
+.workspace-view-tab--active .workspace-view-count {
+    color: #b64f36;
+    background: #fff0eb;
+}
+
 .workspace-view-tab::after {
     position: absolute;
     right: 8px;
@@ -863,7 +882,7 @@ h1 {
     white-space: nowrap;
 }
 
-.group-list-label span+span::before {
+.group-list-label > span+span::before {
     margin-right: 12px;
     color: #c8d5cf;
     content: '•';
@@ -872,6 +891,44 @@ h1 {
 .group-list-label strong {
     color: #26323b;
     font-size: 14px;
+}
+
+.group-list-label .group-list-selection-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    color: #b64f36;
+    background: #fff0eb;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    cursor: pointer;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+}
+
+.group-list-label .group-list-selection-count strong {
+    color: #e26d4e;
+}
+
+.group-list-label .group-list-selection-count:hover:not(:disabled) {
+    border-color: #efb5a6;
+}
+
+.group-list-label .group-list-selection-count:focus-visible {
+    outline: 2px solid #e26d4e;
+    outline-offset: 2px;
+}
+
+.group-list-label .group-list-selection-count:disabled {
+    color: #8a9693;
+    background: #edf2f0;
+    cursor: default;
+}
+
+.group-list-label .group-list-selection-count:disabled strong {
+    color: #61706e;
 }
 
 .select-all-button {
@@ -1182,6 +1239,17 @@ h1 {
     color: #a34d3b;
     background: #fff3ef;
     border-color: #f1c8bc;
+}
+
+.selected-items-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.selected-items-empty p {
+    margin: 0;
 }
 
 .availability-update-error {

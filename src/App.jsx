@@ -549,6 +549,14 @@ function App() {
             Товари
           </button>
           <button
+            aria-label={`Обрані товари: ${selectedItemIds.length}`}
+            className={workspaceView === 'selected' ? 'workspace-view-tab workspace-view-tab--active' : 'workspace-view-tab'}
+            onClick={() => setWorkspaceView('selected')}
+            type="button"
+          >
+            Обрані <span className="workspace-view-count">{selectedItemIds.length}</span>
+          </button>
+          <button
             className={workspaceView === 'logs' ? 'workspace-view-tab workspace-view-tab--active' : 'workspace-view-tab'}
             onClick={() => setWorkspaceView('logs')}
             type="button"
@@ -572,6 +580,28 @@ function App() {
           <GroupList
             expandAllGroups={Boolean(normalizedSearchQuery)}
             groups={visibleGroups}
+            onAvailabilityChange={updateItemAvailability}
+            onSelectedItemIdsChange={setSelectedItemIds}
+            onShowSelected={() => setWorkspaceView('selected')}
+            pendingAvailabilityItemIds={pendingAvailabilityItemIds}
+            selectedItemIds={selectedItemIds}
+            showSelectAll
+            showSelectionCount
+          />
+        )}
+        {workspaceView === 'selected' && (isLoadingWorkspaces || isLoadingGroups) && <p className="groups-message">Завантаження вибраних товарів...</p>}
+        {workspaceView === 'selected' && workspaceError && <p className="groups-message groups-message--error">{workspaceError}</p>}
+        {workspaceView === 'selected' && groupsError && <p className="groups-message groups-message--error">{groupsError}</p>}
+        {workspaceView === 'selected' && availabilityError && <p className="availability-update-error" role="alert">{availabilityError}</p>}
+        {workspaceView === 'selected' && !isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && selectedGroups.length === 0 && (
+          <div className="groups-message selected-items-empty">
+            <p>Ви ще не вибрали жодного товару.</p>
+            <button className="select-all-button" onClick={() => setWorkspaceView('items')} type="button">Перейти до товарів</button>
+          </div>
+        )}
+        {workspaceView === 'selected' && !isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && selectedGroups.length > 0 && (
+          <GroupList
+            groups={selectedGroups}
             onAvailabilityChange={updateItemAvailability}
             onSelectedItemIdsChange={setSelectedItemIds}
             pendingAvailabilityItemIds={pendingAvailabilityItemIds}

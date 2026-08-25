@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 
-function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, pendingAvailabilityItemIds, showSelectAll = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false }) {
+function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, pendingAvailabilityItemIds, showSelectAll = false, showSelectionCount = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false, onShowSelected }) {
     const [localSelectedItems, setLocalSelectedItems] = useState([])
     const [expandedGroups, setExpandedGroups] = useState(new Set())
     const selectedItems = Array.isArray(selectedItemIds) ? selectedItemIds : localSelectedItems
@@ -123,10 +123,22 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                 <span className="group-list-label">
                     <span><strong>{groups.length}</strong> груп</span>
                     <span><strong>{totalItems}</strong> товарів</span>
+                    {showSelectionCount && (
+                        <button
+                            aria-label={`Переглянути вибрані товари: ${selectedItems.length}`}
+                            aria-live="polite"
+                            className="group-list-selection-count"
+                            disabled={selectedItems.length === 0}
+                            onClick={onShowSelected}
+                            type="button"
+                        >
+                            <strong>{selectedItems.length}</strong> вибрано
+                        </button>
+                    )}
                 </span>
                 {showSelectAll && (
                     <button className="select-all-button" onClick={toggleAllItems} type="button">
-                        {allItemsSelected ? 'Зняти вибір' : 'Вибрати все'}
+                        {allItemsSelected ? 'Зняти вибір з усіх' : 'Вибрати все'}
                     </button>
                 )}
             </div>
