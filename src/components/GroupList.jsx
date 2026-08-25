@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 
-function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, showSelectAll = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false }) {
+function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, pendingAvailabilityItemIds, showSelectAll = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false }) {
     const [localSelectedItems, setLocalSelectedItems] = useState([])
     const [expandedGroups, setExpandedGroups] = useState(new Set())
     const selectedItems = Array.isArray(selectedItemIds) ? selectedItemIds : localSelectedItems
@@ -60,6 +60,10 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
         Promise.resolve(onAvailabilityChange?.(item.id, value === 'true')).catch((error) => {
             console.error(error)
         })
+    }
+
+    function isAvailabilityPending(itemId) {
+        return pendingAvailabilityItemIds?.has(String(itemId)) === true
     }
 
     function toggleItem(itemId) {
@@ -179,7 +183,9 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                         {onAvailabilityChange ? (
                                             <select
                                                 aria-label={`Змінити наявність ${getItemDisplayName(item)}`}
+                                                aria-busy={isAvailabilityPending(item.id)}
                                                 className={`item-availability-tag item-availability-select ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}
+                                                disabled={isAvailabilityPending(item.id)}
                                                 onChange={(event) => changeAvailability(item, event.target.value)}
                                                 value={item.available ? 'true' : 'false'}
                                             >
@@ -190,6 +196,9 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                             <span className={`item-availability-tag ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}>
                                                 {getAvailabilityTag(item)}
                                             </span>
+                                        )}
+                                        {isAvailabilityPending(item.id) && (
+                                            <span className="item-availability-saving" role="status">Збереження…</span>
                                         )}
                                     </span>
                                     {showPrice && <span className="item-price">{formatPrice(item)}</span>}

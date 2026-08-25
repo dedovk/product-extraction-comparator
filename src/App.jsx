@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import GroupList from './components/GroupList'
 import ImportDialog from './components/ImportDialog'
@@ -9,6 +9,15 @@ import { createDefaultProductFilters, getActiveProductFilterCount } from './prod
 
 function normalizeSearchText(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+}
+
+function updateItemInGroups(groups, itemId, updates) {
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.map((item) => (
+      String(item.id) === String(itemId) ? { ...item, ...updates } : item
+    )),
+  }))
 }
 
 function ProductSearch({ onSearchChange }) {
@@ -57,12 +66,19 @@ function App() {
   const [isLoadingGroups, setIsLoadingGroups] = useState(true)
   const [workspaceError, setWorkspaceError] = useState('')
   const [groupsError, setGroupsError] = useState('')
+  const [availabilityError, setAvailabilityError] = useState('')
+  const [pendingAvailabilityItemIds, setPendingAvailabilityItemIds] = useState(() => new Set())
   const [isExporting, setIsExporting] = useState(false)
   const [productFilters, setProductFilters] = useState(createDefaultProductFilters)
   const [deletingTabId, setDeletingTabId] = useState()
   const [workspaceView, setWorkspaceView] = useState('items')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResetVersion, setSearchResetVersion] = useState(0)
+  const activeTabRef = useRef(activeTab)
+
+  useEffect(() => {
+    activeTabRef.current = activeTab
+  }, [activeTab])
 
   const normalizedSearchQuery = normalizeSearchText(searchQuery)
   const visibleGroups = useMemo(() => groups
@@ -132,6 +148,8 @@ function App() {
     if (!activeTab) {
       setGroups([])
       setSelectedItemIds([])
+      setAvailabilityError('')
+      setPendingAvailabilityItemIds(new Set())
       setIsLoadingGroups(false)
       return
     }
@@ -141,6 +159,8 @@ function App() {
     async function loadWorkspaceGroups() {
       setIsLoadingGroups(true)
       setGroupsError('')
+      setAvailabilityError('')
+      setPendingAvailabilityItemIds(new Set())
       setGroups([])
       setSelectedItemIds([])
 
@@ -334,28 +354,57 @@ function App() {
   }
 
   async function updateItemAvailability(itemId, isAvailable) {
+    const workspaceId = activeTab
     const workspace = tabs.find((tab) => tab.id === activeTab)?.name
+    const previousItem = groups
+      .flatMap((group) => group.items)
+      .find((item) => String(item.id) === String(itemId))
 
-    if (!workspace || !itemId) {
-      throw new Error('Workspace or item not found')
+    if (!workspace || !itemId || !previousItem) {
+      setAvailabilityError('Не вдалося знайти товар або робочий простір')
+      return
     }
 
-    setGroupsError('')
+    if (previousItem.available === isAvailable) return
 
-    const response = await fetch('/api/items/availability', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace, id: itemId, isAvailable }),
-    })
-    const responseData = await response.json().catch(() => ({}))
+    setAvailabilityError('')
+    setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, {
+      available: isAvailable,
+      availabilityTag: isAvailable ? 'Є в наявності' : 'Нема в наявності',
+    }))
+    setPendingAvailabilityItemIds((currentIds) => new Set(currentIds).add(String(itemId)))
 
-    if (!response.ok) {
-      const message = responseData.error || 'Не вдалося оновити наявність товару'
-      setGroupsError(message)
-      throw new Error(message)
+    try {
+      const response = await fetch('/api/items/availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspace, id: itemId, isAvailable }),
+      })
+      const responseData = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(responseData.error || 'Не вдалося оновити наявність товару')
+      }
+
+      if (activeTabRef.current === workspaceId && responseData.item) {
+        setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, responseData.item))
+      }
+    } catch (error) {
+      if (activeTabRef.current === workspaceId) {
+        setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, {
+          available: previousItem.available,
+          availabilityTag: previousItem.availabilityTag,
+          xml: previousItem.xml,
+        }))
+        setAvailabilityError(error.message || 'Не вдалося оновити наявність товару')
+      }
+    } finally {
+      setPendingAvailabilityItemIds((currentIds) => {
+        const nextIds = new Set(currentIds)
+        nextIds.delete(String(itemId))
+        return nextIds
+      })
     }
-
-    setGroups(responseData.workspace.groups)
   }
 
   async function removeTab(tabIdToRemove) {
@@ -438,10 +487,10 @@ function App() {
         </button>
         <button
           className="export-xml-button"
-          disabled={!selectedGroups.length || isExporting}
+          disabled={!selectedGroups.length || isExporting || pendingAvailabilityItemIds.size > 0}
           onClick={() => downloadWorkspaceItems(selectedGroups)}
           type="button"
-          title={isExporting ? 'Експорт в процесі...' : ''}
+          title={pendingAvailabilityItemIds.size > 0 ? 'Зачекайте, поки зміни наявності збережуться' : isExporting ? 'Експорт в процесі...' : ''}
         >
           <span className="import-icon" aria-hidden="true">{isExporting ? '⏳' : '↓'}</span>
           {isExporting ? 'Експорт...' : 'Експорт XML'}
@@ -511,6 +560,7 @@ function App() {
         {workspaceView === 'items' && (isLoadingWorkspaces || isLoadingGroups) && <p className="groups-message">Завантаження робочого простору...</p>}
         {workspaceView === 'items' && workspaceError && <p className="groups-message groups-message--error">{workspaceError}</p>}
         {workspaceView === 'items' && groupsError && <p className="groups-message groups-message--error">{groupsError}</p>}
+        {workspaceView === 'items' && availabilityError && <p className="availability-update-error" role="alert">{availabilityError}</p>}
         {workspaceView === 'items' && !isLoadingWorkspaces && !isLoadingGroups && !workspaceError && !groupsError && visibleGroups.length === 0 && (
           <div className="groups-message">
             <p>{normalizedSearchQuery ? `За запитом “${searchQuery.trim()}” товарів або груп не знайдено.` : 'За вибраними фільтрами товарів не знайдено.'}</p>
@@ -524,6 +574,7 @@ function App() {
             groups={visibleGroups}
             onAvailabilityChange={updateItemAvailability}
             onSelectedItemIdsChange={setSelectedItemIds}
+            pendingAvailabilityItemIds={pendingAvailabilityItemIds}
             selectedItemIds={selectedItemIds}
             showSelectAll
           />

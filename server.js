@@ -14,6 +14,7 @@ const xmlBodyParser = express.text({
 })
 const port = Number(process.env.API_PORT || 3002)
 const maxWorkspaceLogEntries = 7
+const workspaceMutationQueues = new Map()
 const databaseDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'DataBase')
 const distDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist')
 const parser = new XMLParser({
@@ -306,9 +307,13 @@ function getAvailabilityTag(available) {
 function updateOfferAvailabilityXml(xml, itemId, isAvailable) {
     const availableValue = isAvailable ? 'true' : 'false'
     const offerPattern = new RegExp(`(<offer\\b[^>]*\\bid=["']${escapeRegExp(String(itemId))}["'][^>]*>)`, 'i')
-    // ??
+
+    if (!offerPattern.test(xml)) {
+        throw new Error('Item XML does not contain the matching offer')
+    }
+
     return xml.replace(offerPattern, (openingTag) => {
-        if (/\savailable\s*=/.test(openingTag)) {
+        if (/\savailable\s*=/i.test(openingTag)) {
             return openingTag.replace(/\savailable\s*=\s*(["'])[^"']*\1/i, ` available="${availableValue}"`)
         }
 
@@ -318,6 +323,21 @@ function updateOfferAvailabilityXml(xml, itemId, isAvailable) {
 
 function escapeRegExp(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function enqueueWorkspaceMutation(workspaceName, mutation) {
+    const previousMutation = workspaceMutationQueues.get(workspaceName) || Promise.resolve()
+    const currentMutation = previousMutation.catch(() => {}).then(mutation)
+    const queueTail = currentMutation.catch(() => {})
+
+    workspaceMutationQueues.set(workspaceName, queueTail)
+    queueTail.then(() => {
+        if (workspaceMutationQueues.get(workspaceName) === queueTail) {
+            workspaceMutationQueues.delete(workspaceName)
+        }
+    })
+
+    return currentMutation
 }
 
 async function updateItemAvailability(workspaceName, itemId, isAvailable) {
@@ -338,12 +358,14 @@ async function updateItemAvailability(workspaceName, itemId, isAvailable) {
 
         if (!item) continue
 
+        if (typeof item.xml !== 'string' || !item.xml.trim()) {
+            throw new Error('Item XML is missing. Re-import the workspace before changing availability.')
+        }
+
+        const updatedItemXml = updateOfferAvailabilityXml(item.xml, itemId, isAvailable)
         item.available = isAvailable
         item.availabilityTag = getAvailabilityTag(isAvailable)
-
-        if (typeof item.xml === 'string' && item.xml.trim()) {
-            item.xml = updateOfferAvailabilityXml(item.xml, itemId, isAvailable)
-        }
+        item.xml = updatedItemXml
 
         updatedItem = item
         break
@@ -361,7 +383,15 @@ async function updateItemAvailability(workspaceName, itemId, isAvailable) {
 
     await writeFile(storedWorkspace.filePath, JSON.stringify(updatedWorkspace, null, 2), 'utf8')
 
-    return { workspace: updatedWorkspace, item: updatedItem }
+    return {
+        item: {
+            id: String(updatedItem.id),
+            available: updatedItem.available,
+            availabilityTag: updatedItem.availabilityTag,
+            xml: updatedItem.xml || '',
+        },
+        updatedAt: updatedWorkspace.updatedAt,
+    }
 }
 
 async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
@@ -830,7 +860,10 @@ app.post('/api/workspaces/update', async (request, response) => {
     }
 
     try {
-        const result = await updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove)
+        const result = await enqueueWorkspaceMutation(
+            workspaceName,
+            () => updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove),
+        )
         return response.status(200).json(result)
     } catch (error) {
         console.error(error)
@@ -850,7 +883,10 @@ app.post('/api/items/availability', async (request, response) => {
     }
 
     try {
-        const result = await updateItemAvailability(workspaceName, itemId, isAvailable)
+        const result = await enqueueWorkspaceMutation(
+            workspaceName,
+            () => updateItemAvailability(workspaceName, itemId, isAvailable),
+        )
         return response.status(200).json(result)
     } catch (error) {
         console.error(error)

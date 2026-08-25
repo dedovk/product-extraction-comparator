@@ -1137,6 +1137,19 @@ h1 {
     box-shadow: 0 0 0 3px rgba(226, 109, 78, 0.18);
 }
 
+.item-availability-select:disabled {
+    cursor: wait;
+    opacity: 0.72;
+}
+
+.item-availability-saving {
+    flex: 0 0 auto;
+    color: #82908d;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 .item-availability-tag--available {
     color: #517064;
     background: #e8f2ed;
@@ -1169,6 +1182,16 @@ h1 {
     color: #a34d3b;
     background: #fff3ef;
     border-color: #f1c8bc;
+}
+
+.availability-update-error {
+    margin: 18px 0 0;
+    padding: 10px 12px;
+    color: #a34d3b;
+    background: #fff3ef;
+    border: 1px solid #f1c8bc;
+    border-radius: 7px;
+    font-size: 12px;
 }
 
 .dialog-backdrop {
