@@ -776,6 +776,11 @@ h1 {
     background: #e8f2ed;
 }
 
+.log-count--updated {
+    color: #4c6680;
+    background: #eaf1f7;
+}
+
 .log-count--removed {
     color: #a34d3b;
     background: #fff0eb;
@@ -820,6 +825,10 @@ h1 {
 
 .log-change-list--removed li {
     border-left-color: #dfa08f;
+}
+
+.log-change-list--updated li {
+    border-left-color: #8daac1;
 }
 
 .log-change-list li span {
@@ -872,6 +881,20 @@ h1 {
 .log-availability--missing {
     color: #a34d3b !important;
     background: #fff0eb;
+}
+
+.log-availability-change {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: 5px;
+}
+
+.log-change-list .log-availability-arrow {
+    flex: 0 0 auto;
+    color: #82908d;
+    font-size: 11px;
+    font-weight: 700;
 }
 
 .log-item-meta strong {
@@ -1170,6 +1193,14 @@ h1 {
     white-space: nowrap;
 }
 
+.item-availability-before {
+    flex: 0 0 auto;
+    color: #82908d;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 .item-availability-tag {
     flex: 0 0 auto;
     padding: 3px 7px;
@@ -1285,26 +1316,32 @@ h1 {
 }
 
 .dialog--results {
-    width: min(70vw, 1100px);
-    height: 70vh;
+    width: min(calc(100vw - 32px), 1280px);
+    height: min(calc(100vh - 32px), 900px);
+    max-height: calc(100vh - 32px);
     display: flex;
     flex-direction: column;
+    padding: 24px;
     overflow: hidden;
 }
 
 .dialog--results .dialog-header {
     flex-shrink: 0;
+    margin-bottom: 18px;
 }
 
 .comparison-results {
+    width: 100%;
     min-height: 0;
-    margin-top: 20px;
+    min-width: 0;
+    margin-top: 10px;
 }
 
 .comparison-summary {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
-    margin: -12px 0 18px;
+    margin: -6px 0 10px;
     color: #7a8888;
     font-size: 12px;
 }
@@ -1320,30 +1357,63 @@ h1 {
     font-size: 14px;
 }
 
-.comparison-results .group-list {
-    margin-top: 0;
+.comparison-selection-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
 }
 
-.dialog--results .comparison-results {
-    flex: 1;
+.comparison-summary .comparison-selected-count {
+    display: inline-flex;
+    min-height: 30px;
+    align-items: center;
+    gap: 4px;
+    padding: 0 10px;
+    color: #61706e;
+    background: #edf2f0;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.comparison-summary .comparison-selected-count strong {
+    color: #e26d4e;
+}
+
+.comparison-selection-controls .select-all-button {
+    min-height: 30px;
+    padding: 5px 10px;
+    white-space: nowrap;
+}
+
+.comparison-results .group-list {
+    width: 100%;
+    min-width: 0;
+    margin-top: 0;
 }
 
 .dialog--results form {
     display: flex;
+    width: 100%;
     flex: 1;
     min-height: 0;
+    min-width: 0;
     flex-direction: column;
+    overflow: hidden;
 }
 
 .dialog--results .comparison-results {
     flex: 1;
+    padding-right: 6px;
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .dialog--results .dialog-actions {
     flex-shrink: 0;
-    margin: 20px -30px -30px;
-    padding: 16px 30px 30px;
+    margin: 12px -24px -24px;
+    padding: 12px 24px 24px;
     background: #fff;
     border-top: 1px solid #edf1ef;
 }
@@ -1353,7 +1423,33 @@ h1 {
 }
 
 .comparison-results .group {
+    width: 100%;
+    min-width: 0;
     padding: 12px;
+    box-sizing: border-box;
+}
+
+.comparison-results .subgroup-list,
+.comparison-results .subgroup-item,
+.comparison-section {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.comparison-results .subgroup-item {
+    min-height: 48px;
+}
+
+.comparison-results .item-image {
+    width: 38px;
+    height: 38px;
+    flex-basis: 38px;
+}
+
+.comparison-results .item-name-text {
+    min-width: 0;
+    flex: 1;
 }
 
 .comparison-results .group-heading h2 {
