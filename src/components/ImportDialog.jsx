@@ -12,20 +12,28 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
     const [comparisonResult, setComparisonResult] = useState(null)
     const [selectedAddedItemIds, setSelectedAddedItemIds] = useState([])
     const [selectedRemovedItemIds, setSelectedRemovedItemIds] = useState([])
-    const [expandedSections, setExpandedSections] = useState(new Set(['added', 'removed']))
+    const [selectedUpdatedItemIds, setSelectedUpdatedItemIds] = useState([])
+    const [expandedSections, setExpandedSections] = useState(new Set(['added', 'updated', 'removed']))
     const addedGroups = comparisonResult?.added || []
     const removedGroups = comparisonResult?.removed || []
+    const updatedGroups = comparisonResult?.updated || []
     const hasComparison = comparisonResult !== null
     const hasNewItems = addedGroups.length > 0
     const hasRemovedItems = removedGroups.length > 0
-    const hasResults = hasNewItems || hasRemovedItems
+    const hasUpdatedItems = updatedGroups.length > 0
+    const hasResults = hasNewItems || hasRemovedItems || hasUpdatedItems
     const totalAddedItems = addedGroups.reduce((total, group) => total + group.items.length, 0)
     const totalRemovedItems = removedGroups.reduce((total, group) => total + group.items.length, 0)
+    const totalUpdatedItems = updatedGroups.reduce((total, group) => total + group.items.length, 0)
+    const totalComparisonItems = totalAddedItems + totalUpdatedItems + totalRemovedItems
+    const totalSelectedItems = selectedAddedItemIds.length + selectedUpdatedItemIds.length + selectedRemovedItemIds.length
+    const allComparisonItemsSelected = totalComparisonItems > 0 && totalSelectedItems === totalComparisonItems
 
     function resetComparison() {
         setComparisonResult(null)
         setSelectedAddedItemIds([])
         setSelectedRemovedItemIds([])
+        setSelectedUpdatedItemIds([])
     }
 
     function changeSourceType(nextSourceType) {
@@ -73,6 +81,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
             setComparisonResult(Array.isArray(result) ? { added: result, removed: [] } : {
                 added: result?.added || [],
                 removed: result?.removed || [],
+                updated: result?.updated || [],
             })
         } catch (error) {
             setSubmitError(error.message)
@@ -82,7 +91,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
     }
 
     async function handleApply() {
-        if (!selectedAddedItemIds.length && !selectedRemovedItemIds.length) return
+        if (!selectedAddedItemIds.length && !selectedRemovedItemIds.length && !selectedUpdatedItemIds.length) return
 
         setIsApplying(true)
         setSubmitError('')
@@ -91,6 +100,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
             await onAdd(
                 filterGroupsByItemIds(addedGroups, selectedAddedItemIds),
                 filterGroupsByItemIds(removedGroups, selectedRemovedItemIds),
+                filterGroupsByItemIds(updatedGroups, selectedUpdatedItemIds),
             )
         } catch (error) {
             setSubmitError(error.message)
@@ -108,6 +118,23 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                 items: group.items.filter((item) => selectedIds.has(item.id)),
             }))
             .filter((group) => group.items.length > 0)
+    }
+
+    function getGroupItemIds(groups) {
+        return groups.flatMap((group) => group.items.map((item) => item.id))
+    }
+
+    function toggleAllComparisonItems() {
+        if (allComparisonItemsSelected) {
+            setSelectedAddedItemIds([])
+            setSelectedUpdatedItemIds([])
+            setSelectedRemovedItemIds([])
+            return
+        }
+
+        setSelectedAddedItemIds(getGroupItemIds(addedGroups))
+        setSelectedUpdatedItemIds(getGroupItemIds(updatedGroups))
+        setSelectedRemovedItemIds(getGroupItemIds(removedGroups))
     }
 
     function toggleSection(section) {
@@ -189,7 +216,18 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                 {hasComparison && (
                     <div className="comparison-summary" role="status">
                         <span>Додано: <strong>{totalAddedItems}</strong> {totalAddedItems === 1 ? 'товар' : 'товарів'}</span>
+                        <span>Оновлено: <strong>{totalUpdatedItems}</strong> {totalUpdatedItems === 1 ? 'товар' : 'товарів'}</span>
                         <span>Видалено: <strong>{totalRemovedItems}</strong> {totalRemovedItems === 1 ? 'товар' : 'товарів'}</span>
+                        {hasResults && (
+                            <div className="comparison-selection-controls">
+                                <span aria-live="polite" className="comparison-selected-count">
+                                    Обрано <strong>{totalSelectedItems}</strong> / {totalComparisonItems}
+                                </span>
+                                <button className="select-all-button" onClick={toggleAllComparisonItems} type="button">
+                                    {allComparisonItemsSelected ? 'Зняти вибір' : 'Вибрати всі'}
+                                </button>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -212,10 +250,11 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                             ? (
                                 <div className="comparison-results">
                                     {hasNewItems && renderComparisonSection('added', 'Нові товари', addedGroups, selectedAddedItemIds, setSelectedAddedItemIds)}
+                                    {hasUpdatedItems && renderComparisonSection('updated', 'Оновлені товари', updatedGroups, selectedUpdatedItemIds, setSelectedUpdatedItemIds)}
                                     {hasRemovedItems && renderComparisonSection('removed', 'Видалені товари', removedGroups, selectedRemovedItemIds, setSelectedRemovedItemIds)}
                                 </div>
                             )
-                            : <p className="comparison-empty" role="status">Нових або видалених товарів немає.</p>
+                            : <p className="comparison-empty" role="status">Нових, оновлених або видалених товарів немає.</p>
                     )}
 
                     <div className="dialog-actions">
@@ -225,7 +264,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                                 <button className="cancel-button" disabled={!selectedAddedItemIds.length} onClick={() => onDownload(filterGroupsByItemIds(addedGroups, selectedAddedItemIds))} type="button">
                                     Експорт XML
                                 </button>
-                                <button className="dialog-import-button" disabled={isApplying || (!selectedAddedItemIds.length && !selectedRemovedItemIds.length)} onClick={handleApply} type="button">
+                                <button className="dialog-import-button" disabled={isApplying || (!selectedAddedItemIds.length && !selectedRemovedItemIds.length && !selectedUpdatedItemIds.length)} onClick={handleApply} type="button">
                                     {isApplying ? 'Оновлення...' : 'Застосувати'}
                                 </button>
                             </>

@@ -192,6 +192,11 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                     <span className="item-name">
                                         <span className="item-name-text">{getItemDisplayName(item)}</span>
                                         {item.isNew === true && <span className="item-new-tag">Новий</span>}
+                                        {typeof item.previousAvailable === 'boolean' && item.previousAvailable !== item.available && (
+                                            <span className="item-availability-before">
+                                                Було: {item.previousAvailabilityTag || getAvailabilityTag({ available: item.previousAvailable })}
+                                            </span>
+                                        )}
                                         {onAvailabilityChange ? (
                                             <select
                                                 aria-label={`Змінити наявність ${getItemDisplayName(item)}`}

@@ -60,6 +60,7 @@ function App() {
   const [activeTab, setActiveTab] = useState()
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false)
+  const [logsRevision, setLogsRevision] = useState(0)
   const [groups, setGroups] = useState([])
   const [selectedItemIds, setSelectedItemIds] = useState([])
   const [isLoadingWorkspaces, setIsLoadingWorkspaces] = useState(true)
@@ -273,7 +274,7 @@ function App() {
     return data
   }
 
-  async function updateWorkspace(groupsToAdd = [], groupsToRemove = []) {
+  async function updateWorkspace(groupsToAdd = [], groupsToRemove = [], groupsToUpdate = []) {
     const workspaceName = tabs.find((tab) => tab.id === activeTab)?.name
     const normalizeGroups = (groups) => groups
       .map((group) => ({
@@ -284,15 +285,16 @@ function App() {
       .filter((group) => group.id && group.items.length > 0)
     const itemsToAdd = normalizeGroups(groupsToAdd)
     const itemsToRemove = normalizeGroups(groupsToRemove)
+    const itemsToUpdate = normalizeGroups(groupsToUpdate)
 
-    if (!workspaceName || (itemsToAdd.length === 0 && itemsToRemove.length === 0)) {
+    if (!workspaceName || (itemsToAdd.length === 0 && itemsToRemove.length === 0 && itemsToUpdate.length === 0)) {
       throw new Error('Виберіть хоча б один товар')
     }
 
     const response = await fetch('/api/workspaces/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceName, itemsToAdd, itemsToRemove }),
+      body: JSON.stringify({ workspaceName, itemsToAdd, itemsToRemove, itemsToUpdate }),
     })
 
     const responseData = await response.json()
@@ -300,6 +302,7 @@ function App() {
 
     setGroups(responseData.workspace.groups)
     setSelectedItemIds([])
+    setLogsRevision((currentRevision) => currentRevision + 1)
     setIsImportDialogOpen(false)
   }
 
@@ -609,7 +612,9 @@ function App() {
             showSelectAll
           />
         )}
-        {workspaceView === 'logs' && activeTab && <WorkspaceLogs key={activeTab} workspaceId={activeTab} />}
+        {workspaceView === 'logs' && activeTab && (
+          <WorkspaceLogs key={activeTab} refreshKey={logsRevision} workspaceId={activeTab} />
+        )}
       </section>
 
       {isDialogOpen && <TabDialog onClose={() => setIsDialogOpen(false)} onCreate={createTab} />}
