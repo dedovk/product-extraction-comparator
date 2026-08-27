@@ -279,7 +279,11 @@ function enrichLogItems(items, itemDetails) {
 }
 
 async function writeWorkspaceLog(storedWorkspace, timestamp, changes) {
-    if (changes.added.length === 0 && changes.removed.length === 0) return null
+    const added = asArray(changes.added)
+    const updated = asArray(changes.updated)
+    const removed = asArray(changes.removed)
+
+    if (added.length === 0 && updated.length === 0 && removed.length === 0) return null
 
     const existingEntries = await readWorkspaceLogEntries(storedWorkspace.logFilePath)
 
@@ -288,10 +292,12 @@ async function writeWorkspaceLog(storedWorkspace, timestamp, changes) {
         action: 'compare_applied',
         workspaceId: storedWorkspace.workspace.id,
         workspaceName: storedWorkspace.workspace.name,
-        addedCount: changes.added.length,
-        removedCount: changes.removed.length,
-        added: changes.added,
-        removed: changes.removed,
+        addedCount: added.length,
+        updatedCount: updated.length,
+        removedCount: removed.length,
+        added,
+        updated,
+        removed,
     }
     const rotatedEntries = [...existingEntries, logEntry].slice(-maxWorkspaceLogEntries)
     const content = `${rotatedEntries.map((entry) => JSON.stringify(entry)).join('\n')}\n`
@@ -394,7 +400,7 @@ async function updateItemAvailability(workspaceName, itemId, isAvailable) {
     }
 }
 
-async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
+async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove, itemsToUpdate) {
     const storedWorkspace = await findWorkspaceFileByName(workspaceName)
 
     if (!storedWorkspace) {
@@ -408,7 +414,7 @@ async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
             isNew: false,
         })),
     }))
-    const changes = { added: [], removed: [] }
+    const changes = { added: [], removed: [], updated: [] }
 
     const itemIdsToRemove = new Set(
         asArray(itemsToRemove).flatMap((group) => asArray(group?.items))
@@ -431,6 +437,57 @@ async function updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove) {
                 items: group.items.filter((item) => !itemIdsToRemove.has(String(item.id))),
             }))
             .filter((group) => group.items.length > 0)
+    }
+
+    for (const incomingGroup of asArray(itemsToUpdate)) {
+        for (const incomingItem of asArray(incomingGroup?.items)) {
+            const matchedItemId = String(incomingItem?.matchedItemId || incomingItem?.id || '').trim()
+            const matchedItemNames = getItemNames(incomingItem)
+            let matchedItem
+            let matchedGroup
+
+            for (const group of groups) {
+                const item = group.items.find((candidate) => {
+                    const idMatches = matchedItemId && String(candidate.id) === matchedItemId
+                    const candidateNames = getItemNames(candidate)
+                    const nameMatches = matchedItemNames.some((name) => candidateNames.includes(name))
+                    return idMatches || nameMatches
+                })
+
+                if (item) {
+                    matchedItem = item
+                    matchedGroup = group
+                    break
+                }
+            }
+
+            if (!matchedItem) {
+                throw new Error(`Unable to find item ${incomingItem?.id || matchedItemId} for update`)
+            }
+
+            if (typeof incomingItem.available !== 'boolean') {
+                throw new Error(`Item ${incomingItem.id} does not contain a valid availability value`)
+            }
+
+            if (typeof incomingItem.xml !== 'string' || !incomingItem.xml.trim()) {
+                throw new Error(`Item ${incomingItem.id} does not contain XML data`)
+            }
+
+            const previousAvailable = matchedItem.available
+            matchedItem.available = incomingItem.available
+            matchedItem.availabilityTag = getAvailabilityTag(incomingItem.available)
+            matchedItem.xml = String(matchedItem.id) === String(incomingItem.id)
+                ? incomingItem.xml
+                : updateOfferAvailabilityXml(matchedItem.xml, matchedItem.id, incomingItem.available)
+            matchedItem.isNew = false
+            changes.updated.push({
+                ...createLogItem(matchedItem, matchedGroup),
+                previousAvailable,
+                previousAvailabilityTag: typeof previousAvailable === 'boolean'
+                    ? getAvailabilityTag(previousAvailable)
+                    : '',
+            })
+        }
     }
 
     for (const incomingGroup of asArray(itemsToAdd)) {
@@ -555,6 +612,58 @@ function getWorkspaceItemIdentity(workspace) {
     }
 }
 
+function indexWorkspaceItems(workspace) {
+    const byId = new Map()
+    const byName = new Map()
+
+    for (const group of asArray(workspace?.groups)) {
+        for (const item of asArray(group?.items)) {
+            const entry = { group, item }
+            const id = String(item?.id || '').trim()
+            if (id && !byId.has(id)) byId.set(id, entry)
+
+            for (const name of getItemNames(item)) {
+                if (!byName.has(name)) byName.set(name, entry)
+            }
+        }
+    }
+
+    return { byId, byName }
+}
+
+function findMatchingWorkspaceItem(item, itemIndex) {
+    const id = String(item?.id || '').trim()
+    if (id && itemIndex.byId.has(id)) return itemIndex.byId.get(id)
+
+    for (const name of getItemNames(item)) {
+        if (itemIndex.byName.has(name)) return itemIndex.byName.get(name)
+    }
+
+    return null
+}
+
+function findAvailabilityUpdates(feedGroups, workspace) {
+    const existingItemIndex = indexWorkspaceItems(workspace)
+
+    return asArray(feedGroups)
+        .map((group) => ({
+            ...group,
+            items: asArray(group.items).flatMap((item) => {
+                const match = findMatchingWorkspaceItem(item, existingItemIndex)
+                if (!match || match.item.available === item.available) return []
+
+                return [{
+                    ...item,
+                    isNew: false,
+                    matchedItemId: String(match.item.id),
+                    previousAvailable: match.item.available,
+                    previousAvailabilityTag: getAvailabilityTag(match.item.available),
+                }]
+            }),
+        }))
+        .filter((group) => group.items.length > 0)
+}
+
 function filterGroupsByMissingItems(groups, identityToCompare) {
     return asArray(groups)
         .map((group) => ({
@@ -649,6 +758,7 @@ async function compareWorkspaceGroups(feedGroups, workspaceName) {
     return {
         added: markGroupsAsNew(filterGroupsByMissingItems(feedGroups, existingItemIdentity)),
         removed: filterGroupsByMissingItems(workspace.groups, feedItemIdentity),
+        updated: findAvailabilityUpdates(feedGroups, workspace),
     }
 }
 
@@ -743,6 +853,7 @@ app.get('/api/workspaces/:workspaceId/logs', async (request, response) => {
         const enrichedLogs = logs.map((log) => ({
             ...log,
             added: enrichLogItems(log.added, itemDetails),
+            updated: enrichLogItems(log.updated, itemDetails),
             removed: enrichLogItems(log.removed, itemDetails),
         }))
         return response.status(200).json({ logs: enrichedLogs.reverse() })
@@ -854,15 +965,16 @@ app.post('/api/workspaces/update', async (request, response) => {
     const workspaceName = typeof request.body?.workspaceName === 'string' ? request.body.workspaceName.trim() : ''
     const itemsToAdd = request.body?.itemsToAdd ?? request.body?.groups ?? []
     const itemsToRemove = request.body?.itemsToRemove ?? []
+    const itemsToUpdate = request.body?.itemsToUpdate ?? []
 
-    if (!workspaceName || !Array.isArray(itemsToAdd) || !Array.isArray(itemsToRemove)) {
-        return response.status(400).json({ error: 'workspaceName, itemsToAdd and itemsToRemove arrays are required' })
+    if (!workspaceName || !Array.isArray(itemsToAdd) || !Array.isArray(itemsToRemove) || !Array.isArray(itemsToUpdate)) {
+        return response.status(400).json({ error: 'workspaceName, itemsToAdd, itemsToRemove and itemsToUpdate arrays are required' })
     }
 
     try {
         const result = await enqueueWorkspaceMutation(
             workspaceName,
-            () => updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove),
+            () => updateWorkspaceGroups(workspaceName, itemsToAdd, itemsToRemove, itemsToUpdate),
         )
         return response.status(200).json(result)
     } catch (error) {
