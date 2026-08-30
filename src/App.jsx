@@ -6,6 +6,7 @@ import ProductFilters from './components/ProductFilters'
 import TabDialog from './components/TabDialog'
 import WorkspaceLogs from './components/WorkspaceLogs'
 import { createDefaultProductFilters, getActiveProductFilterCount } from './productFilters'
+import { normalizeItem } from '../shared/itemNormalizer'
 
 function normalizeSearchText(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase()
@@ -46,7 +47,7 @@ function ProductSearch({ onSearchChange }) {
         onKeyDown={(event) => {
           if (event.key === 'Escape') clearSearch()
         }}
-        placeholder="Назва товару, групи або ID"
+        placeholder="Назва товару, групи, ID або код"
         type="search"
         value={inputValue}
       />
@@ -82,8 +83,8 @@ function App() {
   }, [activeTab])
 
   const normalizedSearchQuery = normalizeSearchText(searchQuery)
-  const visibleGroups = useMemo(() => groups
-    .map((group) => {
+  const visibleGroups = useMemo(() => {
+    const filteredGroups = groups.map((group) => {
       if (productFilters.groupIds.length > 0 && !productFilters.groupIds.includes(group.id)) {
         return { ...group, items: [] }
       }
@@ -98,18 +99,39 @@ function App() {
         if (maxPrice !== null && (typeof item.price !== 'number' || item.price > maxPrice)) return false
         return true
       })
-      if (!normalizedSearchQuery) return { ...group, items }
+      return { ...group, items }
+    })
+
+    if (!normalizedSearchQuery) {
+      return filteredGroups.filter((group) => group.items.length > 0)
+    }
+
+    const hasExactIdentifierMatch = filteredGroups.some((group) => group.items.some((item) => (
+      [item.id, item.vendorCode]
+        .some((value) => normalizeSearchText(value) === normalizedSearchQuery)
+    )))
+
+    return filteredGroups.map((group) => {
+      const { items } = group
 
       const groupMatches = normalizeSearchText(group.name).includes(normalizedSearchQuery)
-      if (groupMatches) return { ...group, items }
+      if (groupMatches && !hasExactIdentifierMatch) return group
 
       return {
         ...group,
-        items: items.filter((item) => [item.id, item.name, item.name_ua]
-          .some((value) => normalizeSearchText(value).includes(normalizedSearchQuery))),
+        items: items.filter((item) => {
+          const identifierMatchesExactly = [item.id, item.vendorCode]
+            .some((value) => normalizeSearchText(value) === normalizedSearchQuery)
+
+          if (hasExactIdentifierMatch) return identifierMatchesExactly
+
+          return [item.id, item.name, item.name_ua, item.vendorCode]
+            .some((value) => normalizeSearchText(value).includes(normalizedSearchQuery))
+        }),
       }
     })
-    .filter((group) => group.items.length > 0), [groups, normalizedSearchQuery, productFilters])
+      .filter((group) => group.items.length > 0)
+  }, [groups, normalizedSearchQuery, productFilters])
   const activeProductFilterCount = getActiveProductFilterCount(productFilters)
   const selectedGroups = useMemo(() => {
     const selectedIds = new Set(selectedItemIds)
@@ -236,11 +258,11 @@ function App() {
     setIsDialogOpen(false)
   }
 
-  async function compareWorkspace(source, workspaceName) {
+  async function compareWorkspace(source, workspaceId) {
     const isFileImport = source?.type === 'file'
     const response = await fetch(
       isFileImport
-        ? `/api/workspaces/compare-file?workspaceName=${encodeURIComponent(workspaceName)}`
+        ? `/api/workspaces/compare-file?workspaceId=${encodeURIComponent(workspaceId)}`
         : '/api/workspaces/compare',
       isFileImport
         ? {
@@ -254,7 +276,7 @@ function App() {
         : {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ link: source?.link || '', workspaceName }),
+          body: JSON.stringify({ link: source?.link || '', workspaceId }),
         },
     )
 
@@ -275,7 +297,7 @@ function App() {
   }
 
   async function updateWorkspace(groupsToAdd = [], groupsToRemove = [], groupsToUpdate = []) {
-    const workspaceName = tabs.find((tab) => tab.id === activeTab)?.name
+    const workspaceId = activeTab
     const normalizeGroups = (groups) => groups
       .map((group) => ({
         id: group.id,
@@ -287,14 +309,14 @@ function App() {
     const itemsToRemove = normalizeGroups(groupsToRemove)
     const itemsToUpdate = normalizeGroups(groupsToUpdate)
 
-    if (!workspaceName || (itemsToAdd.length === 0 && itemsToRemove.length === 0 && itemsToUpdate.length === 0)) {
+    if (!workspaceId || (itemsToAdd.length === 0 && itemsToRemove.length === 0 && itemsToUpdate.length === 0)) {
       throw new Error('Виберіть хоча б один товар')
     }
 
     const response = await fetch('/api/workspaces/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceName, itemsToAdd, itemsToRemove, itemsToUpdate }),
+      body: JSON.stringify({ workspaceId, itemsToAdd, itemsToRemove, itemsToUpdate }),
     })
 
     const responseData = await response.json()
@@ -307,9 +329,10 @@ function App() {
   }
 
   async function downloadWorkspaceItems(groupsToDownload) {
+    const workspaceId = activeTab
     const workspaceName = tabs.find((tab) => tab.id === activeTab)?.name
 
-    if (!workspaceName) {
+    if (!workspaceId) {
       throw new Error('Workspace not found')
     }
 
@@ -336,7 +359,7 @@ function App() {
       const response = await fetch('/api/workspaces/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceName, itemIds, groups: exportGroups }),
+        body: JSON.stringify({ workspaceId, itemIds, groups: exportGroups }),
       })
 
       if (!response.ok) {
@@ -358,30 +381,31 @@ function App() {
 
   async function updateItemAvailability(itemId, isAvailable) {
     const workspaceId = activeTab
-    const workspace = tabs.find((tab) => tab.id === activeTab)?.name
     const previousItem = groups
       .flatMap((group) => group.items)
       .find((item) => String(item.id) === String(itemId))
 
-    if (!workspace || !itemId || !previousItem) {
+    if (!workspaceId || !itemId || !previousItem) {
       setAvailabilityError('Не вдалося знайти товар або робочий простір')
       return
     }
 
     if (previousItem.available === isAvailable) return
 
+    const optimisticItem = normalizeItem({
+      ...previousItem,
+      manualAvailable: isAvailable,
+    }, { isNew: previousItem.isNew === true })
+
     setAvailabilityError('')
-    setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, {
-      available: isAvailable,
-      availabilityTag: isAvailable ? 'Є в наявності' : 'Нема в наявності',
-    }))
+    setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, optimisticItem))
     setPendingAvailabilityItemIds((currentIds) => new Set(currentIds).add(String(itemId)))
 
     try {
       const response = await fetch('/api/items/availability', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace, id: itemId, isAvailable }),
+        body: JSON.stringify({ workspaceId, id: itemId, isAvailable }),
       })
       const responseData = await response.json().catch(() => ({}))
 
@@ -397,6 +421,8 @@ function App() {
         setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, {
           available: previousItem.available,
           availabilityTag: previousItem.availabilityTag,
+          sourceAvailable: previousItem.sourceAvailable,
+          manualAvailable: previousItem.manualAvailable,
           xml: previousItem.xml,
         }))
         setAvailabilityError(error.message || 'Не вдалося оновити наявність товару')
@@ -583,6 +609,7 @@ function App() {
           <GroupList
             expandAllGroups={Boolean(normalizedSearchQuery)}
             groups={visibleGroups}
+            key={`items-${activeTab}-${Boolean(normalizedSearchQuery)}`}
             onAvailabilityChange={updateItemAvailability}
             onSelectedItemIdsChange={setSelectedItemIds}
             onShowSelected={() => setWorkspaceView('selected')}
@@ -624,7 +651,7 @@ function App() {
           onAdd={updateWorkspace}
           onCompare={compareWorkspace}
           onDownload={downloadWorkspaceItems}
-          workspaceName={tabs.find((tab) => tab.id === activeTab)?.name}
+          workspaceId={activeTab}
         />
       )}
     </main>

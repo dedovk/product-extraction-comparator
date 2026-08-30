@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import GroupList from './GroupList'
 import ImportSourcePicker from './ImportSourcePicker'
 
-function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) {
+function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
     const [sourceType, setSourceType] = useState('link')
     const [link, setLink] = useState('')
     const [file, setFile] = useState(null)
@@ -77,7 +77,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                 type: sourceType,
                 link: link.trim(),
                 file,
-            }, workspaceName)
+            }, workspaceId)
             setComparisonResult(Array.isArray(result) ? { added: result, removed: [] } : {
                 added: result?.added || [],
                 removed: result?.removed || [],
@@ -271,7 +271,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceName }) 
                         ) : !hasComparison ? (
                             <button
                                 className="dialog-import-button"
-                                disabled={(sourceType === 'file' ? !file : !link.trim()) || !workspaceName || isSubmitting}
+                                disabled={(sourceType === 'file' ? !file : !link.trim()) || !workspaceId || isSubmitting}
                                 type="submit"
                             >
                                 {isSubmitting ? 'Імпортування...' : 'Імпортувати'}

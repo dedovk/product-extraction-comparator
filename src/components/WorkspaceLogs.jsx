@@ -47,6 +47,16 @@ function getChangeListTitle(type) {
     return 'Видалені товари'
 }
 
+function formatVendorCode(item, type) {
+    if (!item.vendorCode && !item.previousVendorCode) return ''
+
+    if (type === 'updated' && item.previousVendorCode !== undefined && item.previousVendorCode !== item.vendorCode) {
+        return `Код: ${item.previousVendorCode || '—'} → ${item.vendorCode || '—'}`
+    }
+
+    return `Код: ${item.vendorCode}`
+}
+
 function LogItemList({ items, type }) {
     if (!items.length) return null
 
@@ -57,10 +67,13 @@ function LogItemList({ items, type }) {
                 {items.map((item, index) => (
                     <li key={`${type}-${item.groupId}-${item.id}-${index}`}>
                         <span>{getItemName(item)}</span>
-                        <small>ID: {item.id}</small>
+                        <small>
+                            ID: {item.id}
+                            {formatVendorCode(item, type) && ` · ${formatVendorCode(item, type)}`}
+                        </small>
                         <div className="log-item-meta">
                             <span>{item.groupName || 'Без групи'}</span>
-                            {type === 'updated' ? (
+                            {type === 'updated' && item.previousAvailable !== item.available ? (
                                 <div className="log-availability-change">
                                     <span className={getAvailabilityClassName(item.previousAvailable)}>
                                         {getPreviousAvailabilityText(item)}

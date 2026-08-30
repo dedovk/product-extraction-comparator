@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { getAvailabilityTag } from '../../shared/itemNormalizer'
 
 function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, pendingAvailabilityItemIds, showSelectAll = false, showSelectionCount = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false, onShowSelected }) {
     const [localSelectedItems, setLocalSelectedItems] = useState([])
@@ -46,14 +47,6 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
 
     function getItemDisplayName(item) {
         return item.name || item.name_ua || 'Без назви'
-    }
-
-    function getAvailabilityTag(item) {
-        if (item.availabilityTag && item.availabilityTag !== 'available=true') {
-            return item.availabilityTag
-        }
-
-        return item.available ? 'Є в наявності' : 'Нема в наявності'
     }
 
     function changeAvailability(item, value) {
@@ -107,7 +100,13 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
         setExpandedGroups((currentGroups) => {
             const nextGroups = new Set(currentGroups)
 
-            if (nextGroups.has(groupId)) {
+            if (expandAllGroups) {
+                if (nextGroups.has(groupId)) {
+                    nextGroups.delete(groupId)
+                } else {
+                    nextGroups.add(groupId)
+                }
+            } else if (nextGroups.has(groupId)) {
                 nextGroups.delete(groupId)
             } else {
                 nextGroups.add(groupId)
@@ -115,6 +114,12 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
 
             return nextGroups
         })
+    }
+
+    function isGroupExpanded(groupId) {
+        return expandAllGroups
+            ? !expandedGroups.has(groupId)
+            : expandedGroups.has(groupId)
     }
 
     return (
@@ -146,8 +151,8 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                 <section className="group" key={group.id}>
                     <div className="group-heading">
                         <button
-                            aria-expanded={expandAllGroups || expandedGroups.has(group.id)}
-                            aria-label={`${expandAllGroups || expandedGroups.has(group.id) ? 'Сховати' : 'Показати'} товари групи ${group.name}`}
+                            aria-expanded={isGroupExpanded(group.id)}
+                            aria-label={`${isGroupExpanded(group.id) ? 'Сховати' : 'Показати'} товари групи ${group.name}`}
                             className="group-expand-button"
                             onClick={() => toggleExpandedGroup(group.id)}
                             type="button"
@@ -176,7 +181,7 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                         <h2>{group.name}</h2>
                         <span className="item-count">{group.items.length} товарів</span>
                     </div>
-                    {(expandAllGroups || expandedGroups.has(group.id)) && (
+                    {isGroupExpanded(group.id) && (
                         <ul className="subgroup-list">
                             {group.items.map((item) => (
                                 <li className="subgroup-item" key={item.id}>
@@ -192,9 +197,22 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                     <span className="item-name">
                                         <span className="item-name-text">{getItemDisplayName(item)}</span>
                                         {item.isNew === true && <span className="item-new-tag">Новий</span>}
+                                        {item.vendorCode && (
+                                            <span className="item-vendor-code" title={`Код постачальника: ${item.vendorCode}`}>
+                                                {item.vendorCode}
+                                            </span>
+                                        )}
+                                        {typeof item.manualAvailable === 'boolean' && (
+                                            <span className="item-manual-availability-tag">Змінено вручну</span>
+                                        )}
+                                        {item.hadManualAvailabilityOverride && typeof item.previousEffectiveAvailable === 'boolean' && (
+                                            <span className="item-manual-availability-tag">
+                                                Зараз вручну: {getAvailabilityTag(item.previousEffectiveAvailable)}
+                                            </span>
+                                        )}
                                         {typeof item.previousAvailable === 'boolean' && item.previousAvailable !== item.available && (
                                             <span className="item-availability-before">
-                                                Було: {item.previousAvailabilityTag || getAvailabilityTag({ available: item.previousAvailable })}
+                                                Було: {item.previousAvailabilityTag || getAvailabilityTag(item.previousAvailable)}
                                             </span>
                                         )}
                                         {onAvailabilityChange ? (
@@ -211,7 +229,7 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                             </select>
                                         ) : (
                                             <span className={`item-availability-tag ${item.available ? 'item-availability-tag--available' : 'item-availability-tag--missing'}`}>
-                                                {getAvailabilityTag(item)}
+                                                {item.availabilityTag || getAvailabilityTag(item.available)}
                                             </span>
                                         )}
                                         {isAvailabilityPending(item.id) && (
