@@ -24,6 +24,28 @@ npm run build
 npm start
 ```
 
+## Automated checks
+
+Run the full regression suite before changing import, comparison, merge, export,
+workspace identity, or product normalization logic:
+
+```bash
+npm test
+```
+
+The test database is created in the operating system's temporary directory and
+removed after every test, so the real `DataBase` directory is never modified.
+The suites can also be run separately:
+
+```bash
+npm run test:unit
+npm run test:api
+npm run test:ui
+```
+
+Use `npm run verify` to run linting, all tests, and the production build in one
+command.
+
 Do not open `dist/index.html` directly with `file://`. Use
 `http://localhost:3002/`.
 
