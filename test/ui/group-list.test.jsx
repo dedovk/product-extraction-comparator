@@ -117,4 +117,45 @@ describe('GroupList', () => {
         await user.click(screen.getByRole('button', { name: 'Вибрати все' }))
         expect(onSelectedItemIdsChange).toHaveBeenCalledWith(['item-1', 'item-2'])
     })
+
+    it('normalizes selected IDs and preserves hidden selections when clearing visible items', async () => {
+        const user = userEvent.setup()
+        const onSelectedItemIdsChange = vi.fn()
+        render(
+            <GroupList
+                expandAllGroups
+                groups={[{
+                    id: 'group-1',
+                    name: 'Група',
+                    items: [createItem({ id: '1' })],
+                }]}
+                onSelectedItemIdsChange={onSelectedItemIdsChange}
+                selectedItemIds={['hidden-item', 1]}
+                showSelectAll
+                showSelectionCount
+            />,
+        )
+
+        expect(screen.getByRole('checkbox', { name: 'Вибрати Тестовий товар' })).toBeChecked()
+        expect(screen.getByRole('button', { name: 'Зняти вибір з усіх' })).toBeInTheDocument()
+
+        await user.click(screen.getByRole('button', { name: 'Зняти вибір з усіх' }))
+        expect(onSelectedItemIdsChange).toHaveBeenCalledWith(['hidden-item'])
+    })
+
+    it('marks a group checkbox as partially selected', () => {
+        render(
+            <GroupList
+                groups={[{
+                    id: 'group-1',
+                    name: 'Група',
+                    items: [createItem(), createItem({ id: 'item-2', name: 'Другий товар' })],
+                }]}
+                onSelectedItemIdsChange={vi.fn()}
+                selectedItemIds={['item-1']}
+            />,
+        )
+
+        expect(screen.getByRole('checkbox', { name: 'Вибрати всі товари групи Група' })).toBePartiallyChecked()
+    })
 })
