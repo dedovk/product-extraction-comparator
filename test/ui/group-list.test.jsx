@@ -19,6 +19,39 @@ function createItem(overrides = {}) {
 }
 
 describe('GroupList', () => {
+    it('lazy-loads product images with stable dimensions', () => {
+        render(
+            <GroupList
+                expandAllGroups
+                groups={[{ id: 'group-1', name: 'Мультиметри', items: [createItem()] }]}
+                onSelectedItemIdsChange={vi.fn()}
+                selectedItemIds={[]}
+            />,
+        )
+
+        const image = screen.getByRole('img', { name: 'Тестовий товар' })
+
+        expect(image).toHaveAttribute('loading', 'lazy')
+        expect(image).toHaveAttribute('decoding', 'async')
+        expect(image).toHaveAttribute('width', '42')
+        expect(image).toHaveAttribute('height', '42')
+        expect(image).toHaveAttribute('src', createItem().image)
+    })
+
+    it('renders a stable placeholder instead of an image with an empty source', () => {
+        const { container } = render(
+            <GroupList
+                expandAllGroups
+                groups={[{ id: 'group-1', name: 'Мультиметри', items: [createItem({ image: '' })] }]}
+                onSelectedItemIdsChange={vi.fn()}
+                selectedItemIds={[]}
+            />,
+        )
+
+        expect(screen.queryByRole('img')).not.toBeInTheDocument()
+        expect(container.querySelector('.item-image--placeholder')).toBeInTheDocument()
+    })
+
     it('allows a search-expanded group to be collapsed and expanded again', async () => {
         const user = userEvent.setup()
         render(

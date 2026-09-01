@@ -193,7 +193,19 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                         />
                                         <span className="checkbox-ui" aria-hidden="true" />
                                     </label>
-                                    <img className="item-image" src={item.image} alt={getItemDisplayName(item)} />
+                                    {item.image ? (
+                                        <img
+                                            alt={getItemDisplayName(item)}
+                                            className="item-image"
+                                            decoding="async"
+                                            height="42"
+                                            loading="lazy"
+                                            src={item.image}
+                                            width="42"
+                                        />
+                                    ) : (
+                                        <span className="item-image item-image--placeholder" aria-hidden="true" />
+                                    )}
                                     <span className="item-name">
                                         <span className="item-name-text">{getItemDisplayName(item)}</span>
                                         {item.isNew === true && <span className="item-new-tag">Новий</span>}

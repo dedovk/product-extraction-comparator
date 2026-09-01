@@ -1162,6 +1162,13 @@ h1 {
     border-radius: 6px;
 }
 
+.item-image--placeholder {
+    display: inline-block;
+    background:
+        linear-gradient(135deg, transparent 45%, #dfe7e3 46%, #dfe7e3 54%, transparent 55%),
+        #f7f9f8;
+}
+
 .item-name {
     display: inline-flex;
     align-items: center;
