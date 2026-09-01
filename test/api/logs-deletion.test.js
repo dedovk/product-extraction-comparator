@@ -56,7 +56,7 @@ test('deleting a workspace removes its JSON, XML and log files', async (t) => {
         offers: [{ id: 'item-1', available: true }],
     }))
     await compareAndApply(server, workspace.id, false)
-    assert.equal((await server.listDatabaseFiles()).length, 3)
+    assert.equal((await server.listDatabaseFiles()).length, 4)
 
     const deleted = await server.request(`/api/workspaces/${workspace.id}`, { method: 'DELETE' })
     assert.equal(deleted.status, 200)
@@ -65,5 +65,5 @@ test('deleting a workspace removes its JSON, XML and log files', async (t) => {
         logDeleted: true,
         xmlDeleted: true,
     })
-    assert.deepEqual(await server.listDatabaseFiles(), [])
+    assert.deepEqual(await server.listDatabaseFiles(), ['workspaces.index'])
 })

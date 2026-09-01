@@ -4,7 +4,9 @@ import path from 'node:path'
 import { createApp } from '../../server.js'
 
 export async function createTestServer(testContext, options = {}) {
-    const databaseDirectory = await mkdtemp(path.join(tmpdir(), 'crm-web-test-'))
+    const ownsDatabaseDirectory = !options.databaseDirectory
+    const databaseDirectory = options.databaseDirectory
+        || await mkdtemp(path.join(tmpdir(), 'crm-web-test-'))
     let workspaceSequence = 0
     let storageSequence = 0
     let comparisonSequence = 0
@@ -26,7 +28,7 @@ export async function createTestServer(testContext, options = {}) {
 
     testContext.after(async () => {
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
-        await rm(databaseDirectory, { recursive: true, force: true })
+        if (ownsDatabaseDirectory) await rm(databaseDirectory, { recursive: true, force: true })
     })
 
     async function request(route, { body, headers = {}, method = 'GET' } = {}) {

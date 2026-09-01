@@ -31,6 +31,7 @@ test('imports and normalizes an i-maxi XML file', async (t) => {
     assert.deepEqual((await server.listDatabaseFiles()).sort(), [
         'imax-test-test-file-1.json',
         'imax-test-test-file-1.xml',
+        'workspaces.index',
     ])
     const storedWorkspace = JSON.parse(await server.readDatabaseFile('imax-test-test-file-1.json'))
     assert.match(storedWorkspace.groups[0].items[0].xml, /<offer id="item-1" available="false">/)
