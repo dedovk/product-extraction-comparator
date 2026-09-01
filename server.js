@@ -1,7 +1,7 @@
 import express from 'express'
 import { XMLParser } from 'fast-xml-parser'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -38,6 +38,10 @@ const maxWorkspaceLogEntries = 7
 const comparisonSessionTtlMs = 15 * 60 * 1000
 const workspaceMutationQueues = new Map()
 const comparisonSessions = new Map()
+const workspaceIndexFilePath = path.join(databaseDirectory, 'workspaces.index')
+let workspaceCatalog
+let workspaceCatalogPromise
+let workspaceIndexUpdateQueue = Promise.resolve()
 const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
@@ -177,99 +181,214 @@ function toClientUpdateResult(result) {
     }
 }
 
-async function loadWorkspaces() {
-    await mkdir(databaseDirectory, { recursive: true })
-    const files = (await readdir(databaseDirectory)).filter((fileName) => fileName.endsWith('.json'))
-    const workspaces = []
+function createWorkspaceIndexEntry(workspace, fileName) {
+    return {
+        id: String(workspace?.id || `stored-${fileName.replace(/\.json$/i, '')}`),
+        name: String(workspace?.name || fileName.replace(/\.json$/i, '')),
+        link: String(workspace?.link || ''),
+        fileName,
+    }
+}
 
-    for (const fileName of files) {
+function createWorkspaceCatalog(entries) {
+    const byId = new Map()
+    const byName = new Map()
+
+    for (const entry of entries) {
+        const id = String(entry?.id || '')
+        const fileName = String(entry?.fileName || '')
+        if (!id || !fileName.endsWith('.json') || path.basename(fileName) !== fileName) {
+            throw new Error('Workspace index contains an invalid entry')
+        }
+        if (byId.has(id)) throw new Error(`Workspace index contains duplicate ID ${id}`)
+
+        const normalizedEntry = {
+            id,
+            name: String(entry.name || fileName.replace(/\.json$/i, '')),
+            link: String(entry.link || ''),
+            fileName,
+        }
+        byId.set(normalizedEntry.id, normalizedEntry)
+        if (!byName.has(normalizedEntry.name)) byName.set(normalizedEntry.name, normalizedEntry)
+    }
+
+    return { entries: [...byId.values()], byId, byName }
+}
+
+async function listWorkspaceJsonFiles() {
+    await mkdir(databaseDirectory, { recursive: true })
+    return (await readdir(databaseDirectory))
+        .filter((fileName) => fileName.endsWith('.json'))
+        .sort()
+}
+
+async function writeWorkspaceIndex(entries) {
+    const temporaryFilePath = `${workspaceIndexFilePath}.tmp-${process.pid}-${Date.now()}`
+    const content = JSON.stringify({ schemaVersion: 1, workspaces: entries }, null, 2)
+
+    await mkdir(databaseDirectory, { recursive: true })
+    try {
+        await writeFile(temporaryFilePath, content, 'utf8')
+        await rename(temporaryFilePath, workspaceIndexFilePath)
+    } catch (error) {
+        await deleteFileIfExists(temporaryFilePath).catch(() => {})
+        throw error
+    }
+}
+
+async function buildWorkspaceCatalog() {
+    const entries = []
+
+    for (const fileName of await listWorkspaceJsonFiles()) {
         try {
-            const storedImport = JSON.parse(await readFile(path.join(databaseDirectory, fileName), 'utf8'))
-            workspaces.push({
-                id: storedImport.id || `stored-${fileName.replace(/\.json$/i, '')}`,
-                name: storedImport.name || fileName.replace(/\.json$/i, ''),
-                link: storedImport.link || '',
-            })
+            const workspace = JSON.parse(await readFile(path.join(databaseDirectory, fileName), 'utf8'))
+            entries.push(createWorkspaceIndexEntry(workspace, fileName))
         } catch (error) {
-            logger.error(`Skipping invalid database file ${fileName}:`, error)
+            throw new Error(`Unable to index database file ${fileName}: ${error.message}`)
         }
     }
 
-    return workspaces
+    const catalog = createWorkspaceCatalog(entries)
+    await writeWorkspaceIndex(catalog.entries)
+    return catalog
+}
+
+async function loadWorkspaceCatalog() {
+    try {
+        const index = JSON.parse(await readFile(workspaceIndexFilePath, 'utf8'))
+        if (index?.schemaVersion !== 1 || !Array.isArray(index.workspaces)) {
+            throw new Error('Workspace index has an unsupported format')
+        }
+
+        const catalog = createWorkspaceCatalog(index.workspaces)
+        const indexedFiles = catalog.entries.map((entry) => entry.fileName).sort()
+        const databaseFiles = await listWorkspaceJsonFiles()
+        if (indexedFiles.length !== databaseFiles.length
+            || indexedFiles.some((fileName, indexPosition) => fileName !== databaseFiles[indexPosition])) {
+            throw new Error('Workspace index does not match Database files')
+        }
+
+        return catalog
+    } catch (error) {
+        if (error.code !== 'ENOENT') logger.error('Rebuilding workspace index:', error.message)
+        return buildWorkspaceCatalog()
+    }
+}
+
+async function getWorkspaceCatalog() {
+    if (workspaceCatalog) return workspaceCatalog
+    if (!workspaceCatalogPromise) {
+        workspaceCatalogPromise = loadWorkspaceCatalog()
+            .then((catalog) => {
+                workspaceCatalog = catalog
+                return catalog
+            })
+            .finally(() => {
+                workspaceCatalogPromise = undefined
+            })
+    }
+
+    return workspaceCatalogPromise
+}
+
+function enqueueWorkspaceIndexUpdate(update) {
+    const operation = workspaceIndexUpdateQueue.catch(() => {}).then(async () => {
+        const currentCatalog = await getWorkspaceCatalog()
+        const nextCatalog = createWorkspaceCatalog(update(currentCatalog.entries))
+        await writeWorkspaceIndex(nextCatalog.entries)
+        workspaceCatalog = nextCatalog
+        return nextCatalog
+    })
+    workspaceIndexUpdateQueue = operation.catch(() => {})
+    return operation
+}
+
+async function rebuildWorkspaceCatalog() {
+    const operation = workspaceIndexUpdateQueue.catch(() => {}).then(async () => {
+        const catalog = await buildWorkspaceCatalog()
+        workspaceCatalog = catalog
+        return catalog
+    })
+    workspaceIndexUpdateQueue = operation.catch(() => {})
+    return operation
+}
+
+async function addWorkspaceIndexEntry(workspace, fileName) {
+    const entry = createWorkspaceIndexEntry(workspace, fileName)
+    await enqueueWorkspaceIndexUpdate((entries) => [
+        ...entries.filter((currentEntry) => currentEntry.id !== entry.id && currentEntry.fileName !== fileName),
+        entry,
+    ])
+}
+
+async function removeWorkspaceIndexEntry(workspaceId) {
+    await enqueueWorkspaceIndexUpdate(
+        (entries) => entries.filter((entry) => entry.id !== workspaceId),
+    )
+}
+
+async function loadWorkspaces() {
+    const catalog = await getWorkspaceCatalog()
+    return catalog.entries.map(({ id, name, link }) => ({ id, name, link }))
+}
+
+async function readIndexedWorkspace(entry) {
+    const filePath = path.join(databaseDirectory, entry.fileName)
+    const workspace = JSON.parse(await readFile(filePath, 'utf8'))
+    const storedWorkspaceId = workspace.id || `stored-${entry.fileName.replace(/\.json$/i, '')}`
+
+    if (storedWorkspaceId !== entry.id || String(workspace.name || entry.name) !== entry.name) {
+        const error = new Error('Workspace index entry is stale')
+        error.code = 'STALE_WORKSPACE_INDEX'
+        throw error
+    }
+
+    return {
+        filePath,
+        xmlFilePath: filePath.replace(/\.json$/i, '.xml'),
+        logFilePath: filePath.replace(/\.json$/i, '.txt'),
+        workspace: normalizeStoredWorkspace({
+            ...workspace,
+            id: storedWorkspaceId,
+            name: workspace.name || entry.name,
+            link: workspace.link || '',
+        }, storedWorkspaceId),
+    }
+}
+
+async function findIndexedWorkspace(getEntry, retryAfterRebuild = true) {
+    const entry = getEntry(await getWorkspaceCatalog())
+    if (!entry) return null
+
+    try {
+        return await readIndexedWorkspace(entry)
+    } catch (error) {
+        if (retryAfterRebuild && (error.code === 'ENOENT' || error.code === 'STALE_WORKSPACE_INDEX')) {
+            await rebuildWorkspaceCatalog()
+            return findIndexedWorkspace(getEntry, false)
+        }
+        throw error
+    }
 }
 
 async function loadWorkspace(workspaceId) {
-    const files = (await readdir(databaseDirectory)).filter((fileName) => fileName.endsWith('.json'))
-
-    for (const fileName of files) {
-        const storedImport = JSON.parse(await readFile(path.join(databaseDirectory, fileName), 'utf8'))
-        const id = storedImport.id || `stored-${fileName.replace(/\.json$/i, '')}`
-
-        if (id === workspaceId) {
-            return normalizeStoredWorkspace({
-                ...storedImport,
-                id,
-                name: storedImport.name || fileName.replace(/\.json$/i, ''),
-                link: storedImport.link || '',
-                groups: storedImport.groups,
-            }, id)
-        }
-    }
-
-    return null
+    const storedWorkspace = await findWorkspaceFileById(workspaceId)
+    return storedWorkspace?.workspace || null
 }
 
 async function findWorkspaceFileById(workspaceId) {
-    const files = (await readdir(databaseDirectory)).filter((fileName) => fileName.endsWith('.json'))
-
-    for (const fileName of files) {
-        const filePath = path.join(databaseDirectory, fileName)
-        const workspace = JSON.parse(await readFile(filePath, 'utf8'))
-        const storedWorkspaceId = workspace.id || `stored-${fileName.replace(/\.json$/i, '')}`
-
-        if (storedWorkspaceId === workspaceId) {
-            return {
-                filePath,
-                xmlFilePath: filePath.replace(/\.json$/i, '.xml'),
-                logFilePath: filePath.replace(/\.json$/i, '.txt'),
-                workspace: normalizeStoredWorkspace(workspace, storedWorkspaceId),
-            }
-        }
-    }
-
-    return null
-}
-
-async function findWorkspaceFileByName(workspaceName) {
-    const files = (await readdir(databaseDirectory)).filter((fileName) => fileName.endsWith('.json'))
-
-    for (const fileName of files) {
-        const filePath = path.join(databaseDirectory, fileName)
-        const workspace = JSON.parse(await readFile(filePath, 'utf8'))
-
-        if (workspace.name === workspaceName) {
-            const workspaceId = workspace.id || `stored-${fileName.replace(/\.json$/i, '')}`
-            return {
-                filePath,
-                xmlFilePath: filePath.replace(/\.json$/i, '.xml'),
-                logFilePath: filePath.replace(/\.json$/i, '.txt'),
-                workspace: normalizeStoredWorkspace(workspace, workspaceId),
-            }
-        }
-    }
-
-    return null
+    return findIndexedWorkspace((catalog) => catalog.byId.get(workspaceId))
 }
 
 async function resolveWorkspaceId(workspaceId, legacyWorkspaceName = '') {
+    const catalog = await getWorkspaceCatalog()
+
     if (workspaceId) {
-        const storedWorkspace = await findWorkspaceFileById(workspaceId)
-        return storedWorkspace?.workspace.id || ''
+        return catalog.byId.has(workspaceId) ? workspaceId : ''
     }
 
     if (legacyWorkspaceName) {
-        const storedWorkspace = await findWorkspaceFileByName(legacyWorkspaceName)
-        return storedWorkspace?.workspace.id || ''
+        return catalog.byName.get(legacyWorkspaceName)?.id || ''
     }
 
     return ''
@@ -297,6 +416,7 @@ async function deleteWorkspaceFiles(workspaceId) {
         deleteFileIfExists(storedWorkspace.xmlFilePath),
         deleteFileIfExists(storedWorkspace.logFilePath),
     ])
+    await removeWorkspaceIndexEntry(workspaceId)
 
     return { jsonDeleted, xmlDeleted, logDeleted }
 }
@@ -1165,9 +1285,19 @@ async function saveImportedWorkspace(name, feed, source = {}) {
     const filePath = path.join(databaseDirectory, fileName)
     const xmlFilePath = filePath.replace(/\.json$/i, '.xml')
 
+    await getWorkspaceCatalog()
     await mkdir(databaseDirectory, { recursive: true })
-    await writeFile(filePath, JSON.stringify({ ...workspace, importedAt: now().toISOString() }, null, 2), 'utf8')
-    await writeFile(xmlFilePath, xml, 'utf8')
+    try {
+        await writeFile(filePath, JSON.stringify({ ...workspace, importedAt: now().toISOString() }, null, 2), 'utf8')
+        await writeFile(xmlFilePath, xml, 'utf8')
+        await addWorkspaceIndexEntry(workspace, fileName)
+    } catch (error) {
+        await Promise.all([
+            deleteFileIfExists(filePath),
+            deleteFileIfExists(xmlFilePath),
+        ])
+        throw error
+    }
 
     return { workspace, fileName, xmlFileName: path.basename(xmlFilePath) }
 }
