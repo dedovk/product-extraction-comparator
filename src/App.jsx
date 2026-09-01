@@ -5,6 +5,7 @@ import ImportDialog from './components/ImportDialog'
 import ProductFilters from './components/ProductFilters'
 import TabDialog from './components/TabDialog'
 import WorkspaceLogs from './components/WorkspaceLogs'
+import { createItemIdSet, getItemSelectionKey } from './itemSelection'
 import { createDefaultProductFilters, getActiveProductFilterCount } from './productFilters'
 import { normalizeItem } from '../shared/itemNormalizer'
 
@@ -134,11 +135,11 @@ function App() {
   }, [groups, normalizedSearchQuery, productFilters])
   const activeProductFilterCount = getActiveProductFilterCount(productFilters)
   const selectedGroups = useMemo(() => {
-    const selectedIds = new Set(selectedItemIds)
+    const selectedIds = createItemIdSet(selectedItemIds)
     return groups
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => selectedIds.has(item.id)),
+        items: group.items.filter((item) => selectedIds.has(getItemSelectionKey(item.id))),
       }))
       .filter((group) => group.items.length > 0)
   }, [groups, selectedItemIds])

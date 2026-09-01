@@ -1,31 +1,42 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getAvailabilityTag } from '../../shared/itemNormalizer'
+import { createItemIdSet, getItemSelectionKey } from '../itemSelection'
 
 function GroupList({ groups, showPrice = true, onSelectionChange, onAvailabilityChange, pendingAvailabilityItemIds, showSelectAll = false, showSelectionCount = false, selectedItemIds, onSelectedItemIdsChange, expandAllGroups = false, onShowSelected }) {
     const [localSelectedItems, setLocalSelectedItems] = useState([])
     const [expandedGroups, setExpandedGroups] = useState(new Set())
     const selectedItems = Array.isArray(selectedItemIds) ? selectedItemIds : localSelectedItems
 
-    const availableItemIds = useMemo(
-        () => new Set(groups.flatMap((group) => group.items.map((item) => item.id))),
+    const selectedItemSet = useMemo(
+        () => createItemIdSet(selectedItems),
+        [selectedItems]
+    )
+    const allItemIds = useMemo(
+        () => groups.flatMap((group) => group.items.map((item) => getItemSelectionKey(item.id))),
         [groups]
     )
+    const availableItemIds = useMemo(() => new Set(allItemIds), [allItemIds])
     const activeSelectedItems = useMemo(
-        () => selectedItems.filter((itemId) => availableItemIds.has(itemId)),
+        () => selectedItems
+            .map(getItemSelectionKey)
+            .filter((itemId) => availableItemIds.has(itemId)),
         [availableItemIds, selectedItems]
+    )
+    const activeSelectedItemSet = useMemo(
+        () => new Set(activeSelectedItems),
+        [activeSelectedItems]
     )
 
     useEffect(() => {
-        const selectedIds = new Set(activeSelectedItems)
         const selectedGroups = groups
             .map((group) => ({
                 ...group,
-                items: group.items.filter((item) => selectedIds.has(item.id)),
+                items: group.items.filter((item) => activeSelectedItemSet.has(getItemSelectionKey(item.id))),
             }))
             .filter((group) => group.items.length > 0)
 
         if (!Array.isArray(selectedItemIds)) onSelectionChange?.(selectedGroups)
-    }, [groups, activeSelectedItems, onSelectionChange, selectedItemIds])
+    }, [groups, activeSelectedItemSet, onSelectionChange, selectedItemIds])
 
     function updateSelectedItems(updater) {
         const nextItems = typeof updater === 'function' ? updater(selectedItems) : updater
@@ -61,39 +72,58 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
 
     function toggleItem(itemId) {
         updateSelectedItems((currentItems) => {
-            const nextItems = currentItems.includes(itemId)
-                ? currentItems.filter((currentItem) => currentItem !== itemId)
-                : [...currentItems, itemId]
+            const itemKey = getItemSelectionKey(itemId)
+            const nextItemSet = createItemIdSet(currentItems)
 
-            return nextItems
+            if (nextItemSet.has(itemKey)) {
+                nextItemSet.delete(itemKey)
+            } else {
+                nextItemSet.add(itemKey)
+            }
+
+            return [...nextItemSet]
         })
     }
 
     function toggleGroup(group) {
-        const groupItemIds = group.items.map((item) => item.id)
-        const allSelected = groupItemIds.every((itemId) => activeSelectedItems.includes(itemId))
+        const groupItemIds = group.items.map((item) => getItemSelectionKey(item.id))
+        const groupItemIdSet = new Set(groupItemIds)
 
         updateSelectedItems((currentItems) => {
-            const nextItems = allSelected
-                ? currentItems.filter((itemId) => !groupItemIds.includes(itemId))
-                : [...new Set([...currentItems, ...groupItemIds])]
+            const nextItemSet = createItemIdSet(currentItems)
+            const allSelected = groupItemIds.every((itemId) => nextItemSet.has(itemId))
 
-            return nextItems
+            if (allSelected) {
+                return currentItems
+                    .map(getItemSelectionKey)
+                    .filter((itemId) => !groupItemIdSet.has(itemId))
+            }
+
+            for (const itemId of groupItemIds) nextItemSet.add(itemId)
+
+            return [...nextItemSet]
         })
     }
 
     function toggleAllItems() {
-        const allItemIds = groups.flatMap((group) => group.items.map((item) => item.id))
-        const allSelected = allItemIds.length > 0 && allItemIds.every((itemId) => selectedItems.includes(itemId))
-        const nextItems = allSelected
-            ? selectedItems.filter((itemId) => !allItemIds.includes(itemId))
-            : [...new Set([...selectedItems, ...allItemIds])]
+        const allItemIdSet = new Set(allItemIds)
+        updateSelectedItems((currentItems) => {
+            const nextItemSet = createItemIdSet(currentItems)
+            const allSelected = allItemIds.every((itemId) => nextItemSet.has(itemId))
 
-        updateSelectedItems(nextItems)
+            if (allSelected) {
+                return currentItems
+                    .map(getItemSelectionKey)
+                    .filter((itemId) => !allItemIdSet.has(itemId))
+            }
+
+            for (const itemId of allItemIds) nextItemSet.add(itemId)
+
+            return [...nextItemSet]
+        })
     }
 
-    const allItemIds = groups.flatMap((group) => group.items.map((item) => item.id))
-    const allItemsSelected = allItemIds.length > 0 && allItemIds.every((itemId) => activeSelectedItems.includes(itemId))
+    const allItemsSelected = allItemIds.length > 0 && allItemIds.every((itemId) => activeSelectedItemSet.has(itemId))
     const totalItems = groups.reduce((total, group) => total + group.items.length, 0)
 
     function toggleExpandedGroup(groupId) {
@@ -130,14 +160,14 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                     <span><strong>{totalItems}</strong> товарів</span>
                     {showSelectionCount && (
                         <button
-                            aria-label={`Переглянути вибрані товари: ${selectedItems.length}`}
+                            aria-label={`Переглянути вибрані товари: ${selectedItemSet.size}`}
                             aria-live="polite"
                             className="group-list-selection-count"
-                            disabled={selectedItems.length === 0}
+                            disabled={selectedItemSet.size === 0}
                             onClick={onShowSelected}
                             type="button"
                         >
-                            <strong>{selectedItems.length}</strong> вибрано
+                            <strong>{selectedItemSet.size}</strong> вибрано
                         </button>
                     )}
                 </span>
@@ -160,9 +190,12 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                             <span aria-hidden="true">›</span>
                         </button>
                         {(() => {
-                            const selectedGroupItems = group.items.filter((item) => activeSelectedItems.includes(item.id))
-                            const allSelected = group.items.length > 0 && selectedGroupItems.length === group.items.length
-                            const partiallySelected = selectedGroupItems.length > 0 && !allSelected
+                            const selectedGroupItemCount = group.items.reduce(
+                                (count, item) => count + (activeSelectedItemSet.has(getItemSelectionKey(item.id)) ? 1 : 0),
+                                0,
+                            )
+                            const allSelected = group.items.length > 0 && selectedGroupItemCount === group.items.length
+                            const partiallySelected = selectedGroupItemCount > 0 && !allSelected
 
                             return (
                                 <label className="item-checkbox group-checkbox" aria-label={`Вибрати всі товари групи ${group.name}`}>
@@ -187,7 +220,7 @@ function GroupList({ groups, showPrice = true, onSelectionChange, onAvailability
                                 <li className="subgroup-item" key={item.id}>
                                     <label className="item-checkbox" aria-label={`Вибрати ${getItemDisplayName(item)}`}>
                                         <input
-                                            checked={activeSelectedItems.includes(item.id)}
+                                            checked={activeSelectedItemSet.has(getItemSelectionKey(item.id))}
                                             onChange={() => toggleItem(item.id)}
                                             type="checkbox"
                                         />

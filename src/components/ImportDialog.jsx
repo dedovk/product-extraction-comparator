@@ -1,6 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { createItemIdSet, getItemSelectionKey } from '../itemSelection'
 import GroupList from './GroupList'
 import ImportSourcePicker from './ImportSourcePicker'
+
+const emptyGroups = []
+
+function getGroupItemIds(groups) {
+    return groups.flatMap((group) => group.items.map((item) => getItemSelectionKey(item.id)))
+}
+
+function filterGroupsByItemIds(groups, itemIds) {
+    const selectedIds = createItemIdSet(itemIds)
+
+    return groups
+        .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => selectedIds.has(getItemSelectionKey(item.id))),
+        }))
+        .filter((group) => group.items.length > 0)
+}
 
 function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
     const [sourceType, setSourceType] = useState('link')
@@ -14,19 +32,34 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
     const [selectedRemovedItemIds, setSelectedRemovedItemIds] = useState([])
     const [selectedUpdatedItemIds, setSelectedUpdatedItemIds] = useState([])
     const [expandedSections, setExpandedSections] = useState(new Set(['added', 'updated', 'removed']))
-    const addedGroups = comparisonResult?.added || []
-    const removedGroups = comparisonResult?.removed || []
-    const updatedGroups = comparisonResult?.updated || []
+    const selectedAddedItemIdSet = useMemo(
+        () => createItemIdSet(selectedAddedItemIds),
+        [selectedAddedItemIds],
+    )
+    const selectedRemovedItemIdSet = useMemo(
+        () => createItemIdSet(selectedRemovedItemIds),
+        [selectedRemovedItemIds],
+    )
+    const selectedUpdatedItemIdSet = useMemo(
+        () => createItemIdSet(selectedUpdatedItemIds),
+        [selectedUpdatedItemIds],
+    )
+    const addedGroups = comparisonResult?.added || emptyGroups
+    const removedGroups = comparisonResult?.removed || emptyGroups
+    const updatedGroups = comparisonResult?.updated || emptyGroups
+    const addedItemIds = useMemo(() => getGroupItemIds(addedGroups), [addedGroups])
+    const removedItemIds = useMemo(() => getGroupItemIds(removedGroups), [removedGroups])
+    const updatedItemIds = useMemo(() => getGroupItemIds(updatedGroups), [updatedGroups])
     const hasComparison = comparisonResult !== null
     const hasNewItems = addedGroups.length > 0
     const hasRemovedItems = removedGroups.length > 0
     const hasUpdatedItems = updatedGroups.length > 0
     const hasResults = hasNewItems || hasRemovedItems || hasUpdatedItems
-    const totalAddedItems = addedGroups.reduce((total, group) => total + group.items.length, 0)
-    const totalRemovedItems = removedGroups.reduce((total, group) => total + group.items.length, 0)
-    const totalUpdatedItems = updatedGroups.reduce((total, group) => total + group.items.length, 0)
+    const totalAddedItems = addedItemIds.length
+    const totalRemovedItems = removedItemIds.length
+    const totalUpdatedItems = updatedItemIds.length
     const totalComparisonItems = totalAddedItems + totalUpdatedItems + totalRemovedItems
-    const totalSelectedItems = selectedAddedItemIds.length + selectedUpdatedItemIds.length + selectedRemovedItemIds.length
+    const totalSelectedItems = selectedAddedItemIdSet.size + selectedUpdatedItemIdSet.size + selectedRemovedItemIdSet.size
     const allComparisonItemsSelected = totalComparisonItems > 0 && totalSelectedItems === totalComparisonItems
 
     function resetComparison() {
@@ -120,21 +153,6 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
         }
     }
 
-    function filterGroupsByItemIds(groups, itemIds) {
-        const selectedIds = new Set(itemIds)
-
-        return groups
-            .map((group) => ({
-                ...group,
-                items: group.items.filter((item) => selectedIds.has(item.id)),
-            }))
-            .filter((group) => group.items.length > 0)
-    }
-
-    function getGroupItemIds(groups) {
-        return groups.flatMap((group) => group.items.map((item) => item.id))
-    }
-
     function toggleAllComparisonItems() {
         if (allComparisonItemsSelected) {
             setSelectedAddedItemIds([])
@@ -143,9 +161,9 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
             return
         }
 
-        setSelectedAddedItemIds(getGroupItemIds(addedGroups))
-        setSelectedUpdatedItemIds(getGroupItemIds(updatedGroups))
-        setSelectedRemovedItemIds(getGroupItemIds(removedGroups))
+        setSelectedAddedItemIds(addedItemIds)
+        setSelectedUpdatedItemIds(updatedItemIds)
+        setSelectedRemovedItemIds(removedItemIds)
     }
 
     function toggleSection(section) {
@@ -160,9 +178,11 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
         })
     }
 
-    function renderComparisonSection(section, title, groups, selectedIds, setSelectedIds) {
-        const itemIds = groups.flatMap((group) => group.items.map((item) => item.id))
-        const selectedCount = itemIds.filter((itemId) => selectedIds.includes(itemId)).length
+    function renderComparisonSection(section, title, groups, itemIds, selectedIds, selectedIdSet, setSelectedIds) {
+        const selectedCount = itemIds.reduce(
+            (count, itemId) => count + (selectedIdSet.has(itemId) ? 1 : 0),
+            0,
+        )
         const allSelected = itemIds.length > 0 && selectedCount === itemIds.length
         const partiallySelected = selectedCount > 0 && !allSelected
         const isExpanded = expandedSections.has(section)
@@ -260,9 +280,9 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
                         hasResults
                             ? (
                                 <div className="comparison-results">
-                                    {hasNewItems && renderComparisonSection('added', 'Нові товари', addedGroups, selectedAddedItemIds, setSelectedAddedItemIds)}
-                                    {hasUpdatedItems && renderComparisonSection('updated', 'Оновлені товари', updatedGroups, selectedUpdatedItemIds, setSelectedUpdatedItemIds)}
-                                    {hasRemovedItems && renderComparisonSection('removed', 'Видалені товари', removedGroups, selectedRemovedItemIds, setSelectedRemovedItemIds)}
+                                    {hasNewItems && renderComparisonSection('added', 'Нові товари', addedGroups, addedItemIds, selectedAddedItemIds, selectedAddedItemIdSet, setSelectedAddedItemIds)}
+                                    {hasUpdatedItems && renderComparisonSection('updated', 'Оновлені товари', updatedGroups, updatedItemIds, selectedUpdatedItemIds, selectedUpdatedItemIdSet, setSelectedUpdatedItemIds)}
+                                    {hasRemovedItems && renderComparisonSection('removed', 'Видалені товари', removedGroups, removedItemIds, selectedRemovedItemIds, selectedRemovedItemIdSet, setSelectedRemovedItemIds)}
                                 </div>
                             )
                             : <p className="comparison-empty" role="status">Нових, оновлених або видалених товарів немає.</p>
