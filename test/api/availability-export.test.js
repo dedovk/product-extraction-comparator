@@ -18,7 +18,7 @@ test('manual availability updates JSON item XML but not the original feed file',
     assert.equal(changed.data.item.available, false)
     assert.equal(changed.data.item.sourceAvailable, true)
     assert.equal(changed.data.item.manualAvailable, false)
-    assert.match(changed.data.item.xml, /available="false"/)
+    assert.equal('xml' in changed.data.item, false)
 
     const storedWorkspace = JSON.parse(await server.readDatabaseFile(jsonFile))
     assert.equal(storedWorkspace.groups[0].items[0].available, false)
@@ -63,10 +63,14 @@ test('exports incoming XML for a new item that is not merged yet', async (t) => 
     const workspace = await importFeed(server, 'new export', createFeed({
         offers: [{ id: 'stored-item' }],
     }))
-    const newItemXml = '<offer id="new-item" available="true"><name>New item</name></offer>'
+    const comparison = await server.request(`/api/workspaces/compare-file?workspaceId=${workspace.id}`, {
+        body: createFeed({ offers: [{ id: 'new-item', name: 'New item' }] }),
+        headers: { 'Content-Type': 'application/xml' },
+        method: 'POST',
+    })
     const exported = await server.request('/api/workspaces/export', {
         body: JSON.stringify({
-            groups: [{ id: 'group-1', items: [{ id: 'new-item', xml: newItemXml }] }],
+            comparisonId: comparison.data.comparisonId,
             itemIds: ['new-item'],
             workspaceId: workspace.id,
         }),

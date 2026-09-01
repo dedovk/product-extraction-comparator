@@ -54,5 +54,11 @@ test('keeps legacy workspaceName requests compatible', async (t) => {
     })
 
     assert.equal(comparison.status, 200)
-    assert.deepEqual(comparison.data, { added: [], removed: [], updated: [] })
+    assert.deepEqual(comparison.data, {
+        comparisonId: 'test-comparison-1',
+        baseRevision: 1,
+        added: [],
+        removed: [],
+        updated: [],
+    })
 })

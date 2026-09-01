@@ -7,6 +7,7 @@ export async function createTestServer(testContext, options = {}) {
     const databaseDirectory = await mkdtemp(path.join(tmpdir(), 'crm-web-test-'))
     let workspaceSequence = 0
     let storageSequence = 0
+    let comparisonSequence = 0
     const app = createApp({
         databaseDirectory,
         distDirectory: databaseDirectory,
@@ -15,6 +16,7 @@ export async function createTestServer(testContext, options = {}) {
         now: options.now || (() => new Date('2026-08-30T10:00:00.000Z')),
         createWorkspaceId: () => `test-workspace-${++workspaceSequence}`,
         createStorageSuffix: () => `test-file-${++storageSequence}`,
+        createComparisonId: () => `test-comparison-${++comparisonSequence}`,
     })
     const server = await new Promise((resolve) => {
         const listener = app.listen(0, '127.0.0.1', () => resolve(listener))

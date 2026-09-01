@@ -27,11 +27,13 @@ test('imports and normalizes an i-maxi XML file', async (t) => {
     assert.equal(item.available, false)
     assert.equal(item.sourceAvailable, false)
     assert.equal(item.manualAvailable, null)
-    assert.match(item.xml, /<offer id="item-1" available="false">/)
+    assert.equal('xml' in item, false)
     assert.deepEqual((await server.listDatabaseFiles()).sort(), [
         'imax-test-test-file-1.json',
         'imax-test-test-file-1.xml',
     ])
+    const storedWorkspace = JSON.parse(await server.readDatabaseFile('imax-test-test-file-1.json'))
+    assert.match(storedWorkspace.groups[0].items[0].xml, /<offer id="item-1" available="false">/)
 })
 
 test('does not expose vendorCode for another supplier', async (t) => {
@@ -110,5 +112,6 @@ test('normalizes a legacy workspace on read without rewriting its JSON', async (
     assert.equal(item.manualAvailable, null)
     assert.equal(item.availabilityTag, 'Нема в наявності')
     assert.deepEqual(item.images, ['legacy-image'])
+    assert.equal('xml' in item, false)
     assert.equal(await server.readDatabaseFile('legacy.json'), originalJson)
 })

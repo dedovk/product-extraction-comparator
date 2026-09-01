@@ -15,9 +15,13 @@ async function compareAndApply(server, workspaceId, available) {
 
     const merged = await server.request('/api/workspaces/update', {
         body: JSON.stringify({
-            itemsToAdd: [],
-            itemsToRemove: [],
-            itemsToUpdate: comparison.data.updated,
+            comparisonId: comparison.data.comparisonId,
+            baseRevision: comparison.data.baseRevision,
+            selectedItemIds: {
+                added: [],
+                removed: [],
+                updated: ['item-1'],
+            },
             workspaceId,
         }),
         headers: { 'Content-Type': 'application/json' },

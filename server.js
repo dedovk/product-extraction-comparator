@@ -1,5 +1,6 @@
 import express from 'express'
 import { XMLParser } from 'fast-xml-parser'
+import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,7 @@ export function createApp({
     now = () => new Date(),
     createWorkspaceId = () => `import-${Date.now()}`,
     createStorageSuffix = () => Date.now(),
+    createComparisonId = () => randomUUID(),
 } = {}) {
 const app = express()
 // Збільшуємо ліміт для великих експортів (100 MB замість стандартних 100 KB)
@@ -33,7 +35,9 @@ const xmlBodyParser = express.text({
     limit: '100mb',
 })
 const maxWorkspaceLogEntries = 7
+const comparisonSessionTtlMs = 15 * 60 * 1000
 const workspaceMutationQueues = new Map()
+const comparisonSessions = new Map()
 const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
@@ -124,11 +128,52 @@ function normalizeStoredGroups(groups) {
 }
 
 function normalizeStoredWorkspace(workspace, workspaceId) {
+    const revision = Number(workspace?.revision)
+
     return {
         ...workspace,
         id: workspaceId,
         schemaVersion: 2,
+        revision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0,
         groups: normalizeStoredGroups(workspace?.groups),
+    }
+}
+
+function toClientItem(item) {
+    const { xml: _xml, ...clientItem } = item
+    return clientItem
+}
+
+function toClientGroups(groups) {
+    return asArray(groups).map((group) => ({
+        ...group,
+        items: asArray(group?.items).map(toClientItem),
+    }))
+}
+
+function toClientWorkspace(workspace) {
+    return {
+        ...workspace,
+        groups: toClientGroups(workspace?.groups),
+    }
+}
+
+function toClientImportResult(result) {
+    return {
+        ...result,
+        workspace: toClientWorkspace(result.workspace),
+    }
+}
+
+function toClientUpdateResult(result) {
+    return {
+        ...result,
+        workspace: toClientWorkspace(result.workspace),
+        changes: {
+            added: asArray(result.changes?.added).map(toClientItem),
+            updated: asArray(result.changes?.updated).map(toClientItem),
+            removed: asArray(result.changes?.removed).map(toClientItem),
+        },
     }
 }
 
@@ -162,6 +207,7 @@ async function loadWorkspace(workspaceId) {
 
         if (id === workspaceId) {
             return normalizeStoredWorkspace({
+                ...storedImport,
                 id,
                 name: storedImport.name || fileName.replace(/\.json$/i, ''),
                 link: storedImport.link || '',
@@ -509,6 +555,7 @@ async function updateItemAvailability(workspaceId, itemId, isAvailable) {
     const updatedWorkspace = {
         ...storedWorkspace.workspace,
         groups,
+        revision: storedWorkspace.workspace.revision + 1,
         updatedAt: now().toISOString(),
     }
 
@@ -521,17 +568,153 @@ async function updateItemAvailability(workspaceId, itemId, isAvailable) {
             availabilityTag: updatedItem.availabilityTag,
             sourceAvailable: updatedItem.sourceAvailable,
             manualAvailable: updatedItem.manualAvailable,
-            xml: updatedItem.xml || '',
         },
+        revision: updatedWorkspace.revision,
         updatedAt: updatedWorkspace.updatedAt,
     }
 }
 
-async function updateWorkspaceGroups(workspaceId, itemsToAdd, itemsToRemove, itemsToUpdate) {
+class WorkspaceMutationConflictError extends Error {
+    constructor(message, code, currentRevision) {
+        super(message)
+        this.code = code
+        this.currentRevision = currentRevision
+        this.status = 409
+    }
+}
+
+function deleteComparisonSessionsForWorkspace(workspaceId) {
+    for (const [comparisonId, session] of comparisonSessions) {
+        if (session.workspaceId === workspaceId) comparisonSessions.delete(comparisonId)
+    }
+}
+
+function cleanupExpiredComparisonSessions() {
+    const currentTime = now().getTime()
+
+    for (const [comparisonId, session] of comparisonSessions) {
+        if (session.expiresAt <= currentTime) comparisonSessions.delete(comparisonId)
+    }
+}
+
+function createComparisonSession(workspaceId, changes) {
+    cleanupExpiredComparisonSessions()
+    deleteComparisonSessionsForWorkspace(workspaceId)
+
+    const comparisonId = String(createComparisonId())
+    const session = {
+        comparisonId,
+        workspaceId,
+        baseRevision: changes.baseRevision,
+        changes,
+        expiresAt: now().getTime() + comparisonSessionTtlMs,
+    }
+    comparisonSessions.set(comparisonId, session)
+
+    return {
+        comparisonId,
+        baseRevision: changes.baseRevision,
+        added: toClientGroups(changes.added),
+        removed: toClientGroups(changes.removed),
+        updated: toClientGroups(changes.updated),
+    }
+}
+
+function getComparisonSession(comparisonId, workspaceId, baseRevision) {
+    cleanupExpiredComparisonSessions()
+    const session = comparisonSessions.get(comparisonId)
+
+    if (!session || session.workspaceId !== workspaceId || session.baseRevision !== baseRevision) {
+        throw new WorkspaceMutationConflictError(
+            'Результат порівняння застарів або був втрачений. Виконайте порівняння повторно.',
+            'COMPARISON_EXPIRED',
+            undefined,
+        )
+    }
+
+    return session
+}
+
+function selectComparisonGroups(groups, requestedItemIds, operationName) {
+    const selectedIds = new Set()
+
+    for (const rawItemId of requestedItemIds) {
+        const itemId = String(rawItemId || '').trim()
+        if (!itemId) throw new Error(`${operationName} contains an empty item ID`)
+        if (selectedIds.has(itemId)) throw new Error(`${operationName} contains duplicate item ID ${itemId}`)
+        selectedIds.add(itemId)
+    }
+
+    const foundIds = new Set()
+    const selectedGroups = asArray(groups)
+        .map((group) => ({
+            ...group,
+            items: asArray(group.items).filter((item) => {
+                const itemId = String(item?.id || '')
+                if (!selectedIds.has(itemId)) return false
+                if (foundIds.has(itemId)) throw new Error(`${operationName} contains duplicate item ID ${itemId}`)
+                foundIds.add(itemId)
+                return true
+            }),
+        }))
+        .filter((group) => group.items.length > 0)
+
+    for (const itemId of selectedIds) {
+        if (!foundIds.has(itemId)) throw new Error(`${operationName} contains unknown item ID ${itemId}`)
+    }
+
+    return selectedGroups
+}
+
+function resolveComparisonSelection(session, selectedItemIds) {
+    return {
+        itemsToAdd: selectComparisonGroups(session.changes.added, selectedItemIds.added, 'selectedItemIds.added'),
+        itemsToRemove: selectComparisonGroups(session.changes.removed, selectedItemIds.removed, 'selectedItemIds.removed'),
+        itemsToUpdate: selectComparisonGroups(session.changes.updated, selectedItemIds.updated, 'selectedItemIds.updated'),
+    }
+}
+
+function buildWorkspaceMutationIndex(groups) {
+    const groupById = new Map()
+    const itemById = new Map()
+
+    for (const group of groups) {
+        const groupId = String(group?.id || '').trim()
+        if (!groupId) throw new Error('Workspace contains a group without an ID')
+        if (groupById.has(groupId)) throw new Error(`Workspace contains duplicate group ID ${groupId}`)
+        groupById.set(groupId, group)
+
+        for (let itemIndex = 0; itemIndex < group.items.length; itemIndex += 1) {
+            const item = group.items[itemIndex]
+            const itemId = String(item?.id || '').trim()
+            if (!itemId) throw new Error(`Group ${groupId} contains an item without an ID`)
+            if (itemById.has(itemId)) throw new Error(`Workspace contains duplicate item ID ${itemId}`)
+            itemById.set(itemId, { group, item, itemIndex })
+        }
+    }
+
+    return { groupById, itemById }
+}
+
+function addUniqueOperationId(targetSet, itemId, operationName) {
+    if (!itemId) throw new Error(`${operationName} contains an item without an ID`)
+    if (targetSet.has(itemId)) throw new Error(`${operationName} contains duplicate item ID ${itemId}`)
+    targetSet.add(itemId)
+}
+
+async function updateWorkspaceGroups(workspaceId, baseRevision, itemsToAdd, itemsToRemove, itemsToUpdate) {
     const storedWorkspace = await findWorkspaceFileById(workspaceId)
 
     if (!storedWorkspace) {
         throw new Error('Workspace not found')
+    }
+
+    if (storedWorkspace.workspace.revision !== baseRevision) {
+        throw new WorkspaceMutationConflictError(
+            'Робочий простір змінився після порівняння. Виконайте порівняння повторно.',
+            'WORKSPACE_CHANGED',
+            storedWorkspace.workspace.revision,
+        )
     }
 
     let groups = asArray(storedWorkspace.workspace.groups).map((group) => ({
@@ -540,27 +723,17 @@ async function updateWorkspaceGroups(workspaceId, itemsToAdd, itemsToRemove, ite
     }))
     const changes = { added: [], removed: [], updated: [] }
 
-    const itemIdsToRemove = new Set(
-        asArray(itemsToRemove).flatMap((group) => asArray(group?.items))
-            .map((item) => String(item?.id || ''))
-            .filter(Boolean),
-    )
+    const initialIndex = buildWorkspaceMutationIndex(groups)
+    const itemIdsToRemove = new Set()
+    const itemIdsToUpdate = new Set()
+    const itemIdsToAdd = new Set()
+    const normalizedUpdates = []
+    const normalizedAdditions = []
 
-    if (itemIdsToRemove.size > 0) {
-        for (const group of groups) {
-            for (const item of group.items) {
-                if (itemIdsToRemove.has(String(item.id))) {
-                    changes.removed.push(createLogItem(item, group))
-                }
-            }
+    for (const group of asArray(itemsToRemove)) {
+        for (const item of asArray(group?.items)) {
+            addUniqueOperationId(itemIdsToRemove, String(item?.id || '').trim(), 'itemsToRemove')
         }
-
-        groups = groups
-            .map((group) => ({
-                ...group,
-                items: group.items.filter((item) => !itemIdsToRemove.has(String(item.id))),
-            }))
-            .filter((group) => group.items.length > 0)
     }
 
     for (const incomingGroup of asArray(itemsToUpdate)) {
@@ -571,121 +744,187 @@ async function updateWorkspaceGroups(workspaceId, itemsToAdd, itemsToRemove, ite
 
             const incomingItem = normalizeItem(rawIncomingItem, { isNew: false })
             const matchedItemId = String(rawIncomingItem?.matchedItemId || incomingItem.id || '').trim()
-            const matchedItemNames = getItemNames(incomingItem)
-            let matchedItem
-            let matchedGroup
-            let matchedItemIndex = -1
-
-            for (const group of groups) {
-                const itemIndex = group.items.findIndex((candidate) => {
-                    const idMatches = matchedItemId && String(candidate.id) === matchedItemId
-                    const candidateNames = getItemNames(candidate)
-                    const nameMatches = matchedItemNames.some((name) => candidateNames.includes(name))
-                    return idMatches || nameMatches
-                })
-
-                if (itemIndex >= 0) {
-                    matchedItem = group.items[itemIndex]
-                    matchedGroup = group
-                    matchedItemIndex = itemIndex
-                    break
-                }
-            }
-
-            if (!matchedItem) {
-                throw new Error(`Unable to find item ${incomingItem?.id || matchedItemId} for update`)
-            }
+            addUniqueOperationId(itemIdsToUpdate, matchedItemId, 'itemsToUpdate')
 
             if (typeof incomingItem.xml !== 'string' || !incomingItem.xml.trim()) {
                 throw new Error(`Item ${incomingItem.id} does not contain XML data`)
             }
 
-            const previousAvailable = matchedItem.sourceAvailable
-            const previousEffectiveAvailable = matchedItem.available
-            const hadManualAvailabilityOverride = hasManualAvailabilityOverride(matchedItem)
-            const incomingSourceAvailable = incomingItem.sourceAvailable
-            const availabilityChanged = previousAvailable !== incomingSourceAvailable
-            const incomingHasVendorCode = hasVendorCode(incomingItem)
-            const previousVendorCode = hasVendorCode(matchedItem)
-                ? normalizeVendorCode(matchedItem.vendorCode)
-                : ''
-            const mergedItemData = {
-                ...matchedItem,
-                sourceAvailable: availabilityChanged ? incomingSourceAvailable : previousAvailable,
-                manualAvailable: availabilityChanged ? null : matchedItem.manualAvailable,
-                ...(incomingHasVendorCode
-                    ? { vendorCode: incomingItem.vendorCode }
-                    : {}),
-            }
-            let normalizedMatchedItem = normalizeItem(mergedItemData, { isNew: false })
-            let updatedItemXml = String(matchedItem.id) === String(incomingItem.id)
-                ? incomingItem.xml
-                : matchedItem.xml
-            updatedItemXml = updateOfferAvailabilityXml(updatedItemXml, matchedItem.id, normalizedMatchedItem.available)
-
-            if (incomingHasVendorCode && String(matchedItem.id) !== String(incomingItem.id)) {
-                updatedItemXml = updateOfferVendorCodeXml(updatedItemXml, normalizedMatchedItem.vendorCode)
-            }
-
-            normalizedMatchedItem = normalizeItem({
-                ...normalizedMatchedItem,
-                xml: updatedItemXml,
-            }, { isNew: false })
-            matchedGroup.items[matchedItemIndex] = normalizedMatchedItem
-            const updatedLogItem = {
-                ...createLogItem(normalizedMatchedItem, matchedGroup),
-                previousAvailable,
-                previousAvailabilityTag: typeof previousAvailable === 'boolean'
-                    ? getAvailabilityTag(previousAvailable)
-                    : '',
-                previousEffectiveAvailable,
-                hadManualAvailabilityOverride,
-            }
-
-            if (incomingHasVendorCode) {
-                updatedLogItem.previousVendorCode = previousVendorCode
-            }
-
-            changes.updated.push(updatedLogItem)
+            normalizedUpdates.push({ incomingItem, matchedItemId })
         }
     }
 
     for (const incomingGroup of asArray(itemsToAdd)) {
-        const groupId = String(incomingGroup.id || '')
-        if (!groupId) continue
-        const incomingItems = asArray(incomingGroup.items)
-            .filter((item) => item && item.id)
-            .map((item) => normalizeItem({
-                ...item,
+        const groupId = String(incomingGroup?.id || '').trim()
+        if (!groupId) throw new Error('itemsToAdd contains a group without an ID')
+
+        const incomingItems = []
+        for (const rawIncomingItem of asArray(incomingGroup?.items)) {
+            const itemId = String(rawIncomingItem?.id || '').trim()
+            addUniqueOperationId(itemIdsToAdd, itemId, 'itemsToAdd')
+            incomingItems.push(normalizeItem({
+                ...rawIncomingItem,
                 manualAvailable: null,
             }, { isNew: true }))
-        if (incomingItems.length === 0) continue
+        }
 
-        const existingGroup = groups.find((group) => String(group.id) === groupId)
+        if (incomingItems.length > 0) {
+            normalizedAdditions.push({
+                groupId,
+                groupName: String(incomingGroup?.name || 'Без категории'),
+                incomingGroup,
+                incomingItems,
+            })
+        }
+    }
+
+    for (const itemId of itemIdsToRemove) {
+        if (itemIdsToUpdate.has(itemId) || itemIdsToAdd.has(itemId)) {
+            throw new Error(`Item ${itemId} is present in multiple merge operations`)
+        }
+        if (!initialIndex.itemById.has(itemId)) {
+            throw new WorkspaceMutationConflictError(
+                `Item ${itemId} selected for removal no longer exists`,
+                'WORKSPACE_ITEM_CHANGED',
+                storedWorkspace.workspace.revision,
+            )
+        }
+    }
+
+    for (const itemId of itemIdsToUpdate) {
+        if (itemIdsToAdd.has(itemId) || itemIdsToRemove.has(itemId)) {
+            throw new Error(`Item ${itemId} is present in multiple merge operations`)
+        }
+        if (!initialIndex.itemById.has(itemId)) {
+            throw new WorkspaceMutationConflictError(
+                `Item ${itemId} selected for update no longer exists`,
+                'WORKSPACE_ITEM_CHANGED',
+                storedWorkspace.workspace.revision,
+            )
+        }
+    }
+
+    for (const itemId of itemIdsToAdd) {
+        if (initialIndex.itemById.has(itemId)) {
+            throw new WorkspaceMutationConflictError(
+                `Item ${itemId} selected for addition already exists`,
+                'WORKSPACE_ITEM_CHANGED',
+                storedWorkspace.workspace.revision,
+            )
+        }
+    }
+
+    if (itemIdsToRemove.size > 0) {
+        groups = groups
+            .map((group) => {
+                const remainingItems = []
+
+                for (const item of group.items) {
+                    if (itemIdsToRemove.has(String(item.id))) {
+                        changes.removed.push(createLogItem(item, group))
+                    } else {
+                        remainingItems.push(item)
+                    }
+                }
+
+                return { ...group, items: remainingItems }
+            })
+            .filter((group) => group.items.length > 0)
+    }
+
+    const mutationIndex = buildWorkspaceMutationIndex(groups)
+
+    for (const { incomingItem, matchedItemId } of normalizedUpdates) {
+        const match = mutationIndex.itemById.get(matchedItemId)
+        if (!match) {
+            throw new WorkspaceMutationConflictError(
+                `Item ${matchedItemId} selected for update no longer exists`,
+                'WORKSPACE_ITEM_CHANGED',
+                storedWorkspace.workspace.revision,
+            )
+        }
+        const { group: matchedGroup, item: matchedItem, itemIndex: matchedItemIndex } = match
+
+        const previousAvailable = matchedItem.sourceAvailable
+        const previousEffectiveAvailable = matchedItem.available
+        const hadManualAvailabilityOverride = hasManualAvailabilityOverride(matchedItem)
+        const incomingSourceAvailable = incomingItem.sourceAvailable
+        const availabilityChanged = previousAvailable !== incomingSourceAvailable
+        const incomingHasVendorCode = hasVendorCode(incomingItem)
+        const previousVendorCode = hasVendorCode(matchedItem)
+            ? normalizeVendorCode(matchedItem.vendorCode)
+            : ''
+        const mergedItemData = {
+            ...matchedItem,
+            sourceAvailable: availabilityChanged ? incomingSourceAvailable : previousAvailable,
+            manualAvailable: availabilityChanged ? null : matchedItem.manualAvailable,
+            ...(incomingHasVendorCode
+                ? { vendorCode: incomingItem.vendorCode }
+                : {}),
+        }
+        let normalizedMatchedItem = normalizeItem(mergedItemData, { isNew: false })
+        let updatedItemXml = String(matchedItem.id) === String(incomingItem.id)
+            ? incomingItem.xml
+            : matchedItem.xml
+        updatedItemXml = updateOfferAvailabilityXml(updatedItemXml, matchedItem.id, normalizedMatchedItem.available)
+
+        if (incomingHasVendorCode && String(matchedItem.id) !== String(incomingItem.id)) {
+            updatedItemXml = updateOfferVendorCodeXml(updatedItemXml, normalizedMatchedItem.vendorCode)
+        }
+
+        normalizedMatchedItem = normalizeItem({
+            ...normalizedMatchedItem,
+            xml: updatedItemXml,
+        }, { isNew: false })
+        matchedGroup.items[matchedItemIndex] = normalizedMatchedItem
+        const updatedLogItem = {
+            ...createLogItem(normalizedMatchedItem, matchedGroup),
+            previousAvailable,
+            previousAvailabilityTag: typeof previousAvailable === 'boolean'
+                ? getAvailabilityTag(previousAvailable)
+                : '',
+            previousEffectiveAvailable,
+            hadManualAvailabilityOverride,
+        }
+
+        if (incomingHasVendorCode) {
+            updatedLogItem.previousVendorCode = previousVendorCode
+        }
+
+        changes.updated.push(updatedLogItem)
+    }
+
+    for (const { groupId, groupName, incomingGroup, incomingItems } of normalizedAdditions) {
+        let existingGroup = mutationIndex.groupById.get(groupId)
         if (!existingGroup) {
-            groups.push({
+            existingGroup = {
                 ...incomingGroup,
                 id: groupId,
+                name: groupName,
                 items: incomingItems,
+            }
+            groups.push(existingGroup)
+            mutationIndex.groupById.set(groupId, existingGroup)
+            incomingItems.forEach((item, itemIndex) => {
+                mutationIndex.itemById.set(String(item.id), { group: existingGroup, item, itemIndex })
             })
             changes.added.push(...incomingItems.map((item) => createLogItem(item, incomingGroup)))
             continue
         }
 
-        const existingItemIds = new Set(existingGroup.items.map((item) => String(item.id)))
-        const newItems = incomingItems.filter((item) => {
-            const itemId = String(item.id || '')
-            return itemId && !existingItemIds.has(itemId)
-        })
-
-        existingGroup.items.push(...newItems)
-        changes.added.push(...newItems.map((item) => createLogItem(item, existingGroup)))
+        for (const item of incomingItems) {
+            const itemIndex = existingGroup.items.length
+            existingGroup.items.push(item)
+            mutationIndex.itemById.set(String(item.id), { group: existingGroup, item, itemIndex })
+            changes.added.push(createLogItem(item, existingGroup))
+        }
     }
 
     const timestamp = now().toISOString()
     const updatedWorkspace = {
         ...storedWorkspace.workspace,
         groups,
+        revision: storedWorkspace.workspace.revision + 1,
         updatedAt: timestamp,
     }
 
@@ -863,39 +1102,9 @@ function markGroupsAsNew(groups) {
 }
 
 function getExportItemIds(body) {
-    if (Array.isArray(body?.itemIds)) {
-        return body.itemIds.map(String).filter(Boolean)
-    }
-
-    if (Array.isArray(body?.groups)) {
-        return body.groups
-            .flatMap((group) => asArray(group?.items))
-            .map((item) => String(item?.id || ''))
-            .filter(Boolean)
-    }
-
-    return []
-}
-
-function getExportItemXmlById(body) {
-    const itemXmlById = new Map()
-
-    if (!Array.isArray(body?.groups)) {
-        return itemXmlById
-    }
-
-    for (const group of body.groups) {
-        for (const item of asArray(group?.items)) {
-            const itemId = String(item?.id || '')
-            const itemXml = typeof item?.xml === 'string' ? item.xml.trim() : ''
-
-            if (itemId && itemXml) {
-                itemXmlById.set(itemId, itemXml)
-            }
-        }
-    }
-
-    return itemXmlById
+    return Array.isArray(body?.itemIds)
+        ? body.itemIds.map(String).filter(Boolean)
+        : []
 }
 
 function replaceOffersInXml(xml, selectedItems) {
@@ -929,6 +1138,7 @@ async function compareWorkspaceGroups(feedGroups, workspaceId) {
     const feedItemIdentity = getWorkspaceItemIdentity({ groups: feedGroups })
 
     return {
+        baseRevision: workspace.revision,
         added: markGroupsAsNew(filterGroupsByMissingItems(feedGroups, existingItemIdentity)),
         removed: filterGroupsByMissingItems(workspace.groups, feedItemIdentity),
         updated: findItemUpdates(feedGroups, workspace),
@@ -945,6 +1155,7 @@ async function saveImportedWorkspace(name, feed, source = {}) {
     const workspace = {
         id: createWorkspaceId(),
         schemaVersion: 2,
+        revision: 1,
         name: workspaceName,
         link: source.link || '',
         sourceFileName: source.fileName || '',
@@ -1007,7 +1218,7 @@ app.get('/api/workspaces/:workspaceId', async (request, response) => {
             return response.status(404).json({ error: 'Workspace not found' })
         }
 
-        return response.json({ workspace })
+        return response.json({ workspace: toClientWorkspace(workspace) })
     } catch (error) {
         logger.error(error)
         return response.status(500).json({ error: 'Unable to load workspace' })
@@ -1046,6 +1257,7 @@ app.delete('/api/workspaces/:workspaceId', async (request, response) => {
 
     try {
         const deletedFiles = await deleteWorkspaceFiles(workspaceId)
+        deleteComparisonSessionsForWorkspace(workspaceId)
         return response.status(200).json({ success: true, workspaceId, deletedFiles })
     } catch (error) {
         logger.error(error)
@@ -1064,7 +1276,7 @@ app.post('/api/groups/import', async (request, response) => {
 
     try {
         const result = await importGroups(name, link)
-        return response.status(200).json(result)
+        return response.status(200).json(toClientImportResult(result))
     } catch (error) {
         logger.error(error)
         return response.status(400).json({ error: error.message || 'Unable to import the product feed' })
@@ -1080,7 +1292,7 @@ app.post('/api/workspaces/import', async (request, response) => {
 
     try {
         const result = await importGroups('', link)
-        return response.status(200).json(result)
+        return response.status(200).json(toClientImportResult(result))
     } catch (error) {
         logger.error(error)
         return response.status(400).json({ error: error.message || 'Unable to import the workspace' })
@@ -1092,7 +1304,7 @@ app.post('/api/workspaces/import-file', xmlBodyParser, async (request, response)
 
     try {
         const result = await importGroupsFromXml(name, request.body, getUploadedFileName(request))
-        return response.status(200).json(result)
+        return response.status(200).json(toClientImportResult(result))
     } catch (error) {
         logger.error(error)
         return response.status(400).json({ error: error.message || 'Unable to import the XML file' })
@@ -1111,8 +1323,8 @@ app.post('/api/workspaces/compare', async (request, response) => {
     try {
         const workspaceId = await resolveWorkspaceId(requestedWorkspaceId, legacyWorkspaceName)
         if (!workspaceId) throw new Error('Workspace not found')
-        const newItems = await compareWorkspaceItems(link, workspaceId)
-        return response.status(200).json(newItems)
+        const changes = await compareWorkspaceItems(link, workspaceId)
+        return response.status(200).json(createComparisonSession(workspaceId, changes))
     } catch (error) {
         logger.error(error)
         return response.status(400).json({ error: error.message || 'Unable to compare workspace items' })
@@ -1136,7 +1348,7 @@ app.post('/api/workspaces/compare-file', xmlBodyParser, async (request, response
         if (!workspaceId) throw new Error('Workspace not found')
         const feedGroups = parseFeedXml(request.body).groups
         const changes = await compareWorkspaceGroups(feedGroups, workspaceId)
-        return response.status(200).json(changes)
+        return response.status(200).json(createComparisonSession(workspaceId, changes))
     } catch (error) {
         logger.error(error)
         return response.status(400).json({ error: error.message || 'Unable to compare the XML file' })
@@ -1146,25 +1358,40 @@ app.post('/api/workspaces/compare-file', xmlBodyParser, async (request, response
 app.post('/api/workspaces/update', async (request, response) => {
     const requestedWorkspaceId = typeof request.body?.workspaceId === 'string' ? request.body.workspaceId.trim() : ''
     const legacyWorkspaceName = typeof request.body?.workspaceName === 'string' ? request.body.workspaceName.trim() : ''
-    const itemsToAdd = request.body?.itemsToAdd ?? request.body?.groups ?? []
-    const itemsToRemove = request.body?.itemsToRemove ?? []
-    const itemsToUpdate = request.body?.itemsToUpdate ?? []
+    const comparisonId = typeof request.body?.comparisonId === 'string' ? request.body.comparisonId.trim() : ''
+    const selectedItemIds = request.body?.selectedItemIds
+    const baseRevision = request.body?.baseRevision
 
-    if ((!requestedWorkspaceId && !legacyWorkspaceName) || !Array.isArray(itemsToAdd) || !Array.isArray(itemsToRemove) || !Array.isArray(itemsToUpdate)) {
-        return response.status(400).json({ error: 'workspaceId, itemsToAdd, itemsToRemove and itemsToUpdate arrays are required' })
+    if ((!requestedWorkspaceId && !legacyWorkspaceName)
+        || !comparisonId
+        || !Number.isSafeInteger(baseRevision)
+        || baseRevision < 0
+        || !selectedItemIds
+        || !Array.isArray(selectedItemIds.added)
+        || !Array.isArray(selectedItemIds.removed)
+        || !Array.isArray(selectedItemIds.updated)
+        || selectedItemIds.added.length + selectedItemIds.removed.length + selectedItemIds.updated.length === 0) {
+        return response.status(400).json({ error: 'workspaceId, comparisonId, non-negative integer baseRevision and selectedItemIds arrays are required' })
     }
 
     try {
         const workspaceId = await resolveWorkspaceId(requestedWorkspaceId, legacyWorkspaceName)
         if (!workspaceId) throw new Error('Workspace not found')
+        const comparisonSession = getComparisonSession(comparisonId, workspaceId, baseRevision)
+        const { itemsToAdd, itemsToRemove, itemsToUpdate } = resolveComparisonSelection(comparisonSession, selectedItemIds)
         const result = await enqueueWorkspaceMutation(
             workspaceId,
-            () => updateWorkspaceGroups(workspaceId, itemsToAdd, itemsToRemove, itemsToUpdate),
+            () => updateWorkspaceGroups(workspaceId, baseRevision, itemsToAdd, itemsToRemove, itemsToUpdate),
         )
-        return response.status(200).json(result)
+        comparisonSessions.delete(comparisonId)
+        return response.status(200).json(toClientUpdateResult(result))
     } catch (error) {
         logger.error(error)
-        return response.status(400).json({ error: error.message || 'Unable to update workspace' })
+        return response.status(error.status || 400).json({
+            error: error.message || 'Unable to update workspace',
+            ...(error.code ? { code: error.code } : {}),
+            ...(Number.isSafeInteger(error.currentRevision) ? { currentRevision: error.currentRevision } : {}),
+        })
     }
 })
 
@@ -1197,6 +1424,7 @@ app.post('/api/items/availability', async (request, response) => {
 app.post('/api/workspaces/export', async (request, response) => {
     const requestedWorkspaceId = typeof request.body?.workspaceId === 'string' ? request.body.workspaceId.trim() : ''
     const legacyWorkspaceName = typeof request.body?.workspaceName === 'string' ? request.body.workspaceName.trim() : ''
+    const comparisonId = typeof request.body?.comparisonId === 'string' ? request.body.comparisonId.trim() : ''
     const itemIds = getExportItemIds(request.body)
 
     if ((!requestedWorkspaceId && !legacyWorkspaceName) || itemIds.length === 0) {
@@ -1212,7 +1440,21 @@ app.post('/api/workspaces/export', async (request, response) => {
 
         const initialXml = await readFile(storedWorkspace.xmlFilePath, 'utf8')
         const selectedItemIds = new Set(itemIds.map(String))
-        const incomingItemXmlById = getExportItemXmlById(request.body)
+        const comparisonItemXmlById = new Map()
+
+        if (comparisonId) {
+            const comparisonSession = getComparisonSession(
+                comparisonId,
+                workspaceId,
+                storedWorkspace.workspace.revision,
+            )
+            for (const group of [...comparisonSession.changes.added, ...comparisonSession.changes.updated]) {
+                for (const item of asArray(group.items)) {
+                    if (item.id && item.xml) comparisonItemXmlById.set(String(item.id), item.xml)
+                }
+            }
+        }
+
         const initialItemXmlById = extractOfferXml(initialXml)
         const storedItemXmlById = new Map(
             storedWorkspace.workspace.groups.flatMap((group) => group.items)
@@ -1221,7 +1463,7 @@ app.post('/api/workspaces/export', async (request, response) => {
         )
         const selectedItems = [...selectedItemIds].flatMap((itemId) => {
             const itemXml = storedItemXmlById.get(itemId)
-                || incomingItemXmlById.get(itemId)
+                || comparisonItemXmlById.get(itemId)
                 || initialItemXmlById.get(itemId)
             return itemXml ? [{ id: itemId, xml: itemXml }] : []
         })
@@ -1239,7 +1481,11 @@ app.post('/api/workspaces/export', async (request, response) => {
         return response.status(200).send(xml)
     } catch (error) {
         logger.error(error)
-        return response.status(400).json({ error: error.message || 'Unable to export workspace items' })
+        return response.status(error.status || 400).json({
+            error: error.message || 'Unable to export workspace items',
+            ...(error.code ? { code: error.code } : {}),
+            ...(Number.isSafeInteger(error.currentRevision) ? { currentRevision: error.currentRevision } : {}),
+        })
     }
 })
 
