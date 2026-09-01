@@ -296,31 +296,31 @@ function App() {
     return data
   }
 
-  async function updateWorkspace(groupsToAdd = [], groupsToRemove = [], groupsToUpdate = []) {
+  async function updateWorkspace({ comparisonId, baseRevision, selectedItemIds }) {
     const workspaceId = activeTab
-    const normalizeGroups = (groups) => groups
-      .map((group) => ({
-        id: group.id,
-        name: group.name,
-        items: group.items.filter((item) => item.id),
-      }))
-      .filter((group) => group.id && group.items.length > 0)
-    const itemsToAdd = normalizeGroups(groupsToAdd)
-    const itemsToRemove = normalizeGroups(groupsToRemove)
-    const itemsToUpdate = normalizeGroups(groupsToUpdate)
+    const totalSelectedItems = Object.values(selectedItemIds || {})
+      .reduce((total, itemIds) => total + (Array.isArray(itemIds) ? itemIds.length : 0), 0)
 
-    if (!workspaceId || (itemsToAdd.length === 0 && itemsToRemove.length === 0 && itemsToUpdate.length === 0)) {
+    if (!workspaceId || !comparisonId || totalSelectedItems === 0) {
       throw new Error('Виберіть хоча б один товар')
+    }
+    if (!Number.isSafeInteger(baseRevision)) {
+      throw new Error('Результат порівняння застарів. Виконайте порівняння повторно.')
     }
 
     const response = await fetch('/api/workspaces/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceId, itemsToAdd, itemsToRemove, itemsToUpdate }),
+      body: JSON.stringify({ workspaceId, comparisonId, baseRevision, selectedItemIds }),
     })
 
     const responseData = await response.json()
-    if (!response.ok) throw new Error(responseData.error || 'Не вдалося оновити робочий простір')
+    if (!response.ok) {
+      const error = new Error(responseData.error || 'Не вдалося оновити робочий простір')
+      error.code = responseData.code
+      error.currentRevision = responseData.currentRevision
+      throw error
+    }
 
     setGroups(responseData.workspace.groups)
     setSelectedItemIds([])
@@ -328,7 +328,7 @@ function App() {
     setIsImportDialogOpen(false)
   }
 
-  async function downloadWorkspaceItems(groupsToDownload) {
+  async function downloadWorkspaceItems(groupsToDownload, comparisonId = '') {
     const workspaceId = activeTab
     const workspaceName = tabs.find((tab) => tab.id === activeTab)?.name
 
@@ -336,19 +336,9 @@ function App() {
       throw new Error('Workspace not found')
     }
 
-    const exportGroups = groupsToDownload
-      .map((group) => ({
-        id: group.id,
-        name: group.name,
-        items: (group.items || [])
-          .filter((item) => item.id)
-          .map((item) => ({
-            id: item.id,
-            xml: item.xml || '',
-          })),
-      }))
-      .filter((group) => group.items.length > 0)
-    const itemIds = exportGroups.flatMap((group) => group.items.map((item) => item.id))
+    const itemIds = groupsToDownload
+      .flatMap((group) => (group.items || []).map((item) => item.id))
+      .filter(Boolean)
 
     if (itemIds.length === 0) {
       throw new Error('No items selected for export')
@@ -359,7 +349,7 @@ function App() {
       const response = await fetch('/api/workspaces/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId, itemIds, groups: exportGroups }),
+        body: JSON.stringify({ workspaceId, itemIds, ...(comparisonId ? { comparisonId } : {}) }),
       })
 
       if (!response.ok) {
@@ -395,7 +385,7 @@ function App() {
     const optimisticItem = normalizeItem({
       ...previousItem,
       manualAvailable: isAvailable,
-    }, { isNew: previousItem.isNew === true })
+    }, { includeXml: false, isNew: previousItem.isNew === true })
 
     setAvailabilityError('')
     setGroups((currentGroups) => updateItemInGroups(currentGroups, itemId, optimisticItem))
@@ -423,7 +413,6 @@ function App() {
           availabilityTag: previousItem.availabilityTag,
           sourceAvailable: previousItem.sourceAvailable,
           manualAvailable: previousItem.manualAvailable,
-          xml: previousItem.xml,
         }))
         setAvailabilityError(error.message || 'Не вдалося оновити наявність товару')
       }

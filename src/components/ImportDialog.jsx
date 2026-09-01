@@ -78,7 +78,9 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
                 link: link.trim(),
                 file,
             }, workspaceId)
-            setComparisonResult(Array.isArray(result) ? { added: result, removed: [] } : {
+            setComparisonResult({
+                comparisonId: result?.comparisonId,
+                baseRevision: result?.baseRevision,
                 added: result?.added || [],
                 removed: result?.removed || [],
                 updated: result?.updated || [],
@@ -97,13 +99,22 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
         setSubmitError('')
 
         try {
-            await onAdd(
-                filterGroupsByItemIds(addedGroups, selectedAddedItemIds),
-                filterGroupsByItemIds(removedGroups, selectedRemovedItemIds),
-                filterGroupsByItemIds(updatedGroups, selectedUpdatedItemIds),
-            )
+            await onAdd({
+                comparisonId: comparisonResult?.comparisonId,
+                baseRevision: comparisonResult?.baseRevision,
+                selectedItemIds: {
+                    added: selectedAddedItemIds,
+                    removed: selectedRemovedItemIds,
+                    updated: selectedUpdatedItemIds,
+                },
+            })
         } catch (error) {
             setSubmitError(error.message)
+            if (error.code === 'COMPARISON_EXPIRED'
+                || error.code === 'WORKSPACE_CHANGED'
+                || error.code === 'WORKSPACE_ITEM_CHANGED') {
+                resetComparison()
+            }
         } finally {
             setIsApplying(false)
         }
@@ -261,7 +272,7 @@ function ImportDialog({ onClose, onCompare, onAdd, onDownload, workspaceId }) {
                         <button className="cancel-button" onClick={onClose} type="button">Скасувати</button>
                         {hasResults ? (
                             <>
-                                <button className="cancel-button" disabled={!selectedAddedItemIds.length} onClick={() => onDownload(filterGroupsByItemIds(addedGroups, selectedAddedItemIds))} type="button">
+                                <button className="cancel-button" disabled={!selectedAddedItemIds.length} onClick={() => onDownload(filterGroupsByItemIds(addedGroups, selectedAddedItemIds), comparisonResult?.comparisonId)} type="button">
                                     Експорт XML
                                 </button>
                                 <button className="dialog-import-button" disabled={isApplying || (!selectedAddedItemIds.length && !selectedRemovedItemIds.length && !selectedUpdatedItemIds.length)} onClick={handleApply} type="button">

@@ -70,7 +70,6 @@ export function normalizeItem(rawItem = {}, options = {}) {
     const { image, images } = normalizeImages(rawItem.images, rawItem.image)
     const normalizedItem = {
         id: normalizeString(rawItem.id),
-        xml: typeof rawItem.xml === 'string' ? rawItem.xml : '',
         name: normalizeString(rawItem.name) || 'Без названия',
         name_ua: normalizeString(rawItem.name_ua),
         availabilityTag: getAvailabilityTag(available),
@@ -85,6 +84,10 @@ export function normalizeItem(rawItem = {}, options = {}) {
         manualAvailable,
         vendor: normalizeString(rawItem.vendor),
         isNew: typeof options.isNew === 'boolean' ? options.isNew : rawItem.isNew === true,
+    }
+
+    if (options.includeXml !== false) {
+        normalizedItem.xml = typeof rawItem.xml === 'string' ? rawItem.xml : ''
     }
     const shouldTrackVendorCode = options.trackVendorCode === true
         || (options.trackVendorCode !== false && hasVendorCode(rawItem))

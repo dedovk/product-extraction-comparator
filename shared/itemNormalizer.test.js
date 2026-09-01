@@ -84,3 +84,13 @@ test('ignores vendor codes for suppliers where code tracking is disabled', () =>
 
     assert.equal('vendorCode' in item, false)
 })
+
+test('can normalize frontend items without recreating an XML property', () => {
+    const item = normalizeItem({
+        id: 'item-1',
+        name: 'Frontend item',
+        xml: '<offer id="item-1"></offer>',
+    }, { includeXml: false })
+
+    assert.equal('xml' in item, false)
+})
